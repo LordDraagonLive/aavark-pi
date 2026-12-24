@@ -119,6 +119,9 @@ fn main() -> Result<()> {
         println!("cargo:rerun-if-env-changed=CARGO_BIN_NAME");
         println!("cargo:rerun-if-env-changed=GIT_RELEASE_TAG");
         println!("cargo:rerun-if-env-changed=WARP_APP_NAME");
+        println!("cargo:rerun-if-env-changed=WARP_COMPANY_NAME");
+        println!("cargo:rerun-if-env-changed=WARP_COPYRIGHT");
+        println!("cargo:rerun-if-env-changed=WARP_PRODUCT_NAME");
         // Retrieve the Cargo profile name so that we can put a copy of ConPTY in
         // the correct target subdirectory.
         //
@@ -474,6 +477,11 @@ fn embed_resource_file(target_dir: &Path) {
 
     let version = env::var("GIT_RELEASE_TAG").unwrap_or("v0".to_owned());
     let app_name = env::var("WARP_APP_NAME").unwrap_or("Warp".to_owned());
+    let company_name =
+        env::var("WARP_COMPANY_NAME").unwrap_or("Denver Technologies, Inc".to_owned());
+    let copyright = env::var("WARP_COPYRIGHT")
+        .unwrap_or("© 2025, Denver Technologies, Inc".to_owned());
+    let product_name = env::var("WARP_PRODUCT_NAME").unwrap_or("Warp".to_owned());
     let bin_name = env::var("CARGO_BIN_NAME").unwrap_or("local".to_owned());
 
     let icon_path = Path::new("channels")
@@ -508,13 +516,13 @@ BEGIN
     BEGIN
         BLOCK "040904E4"
         BEGIN
-            VALUE "CompanyName",      "Denver Technologies, Inc\0"
+            VALUE "CompanyName",      "{company_name}\0"
             VALUE "FileDescription",  "{app_name}\0"
             VALUE "FileVersion",      "{version}\0"
-            VALUE "LegalCopyright",   "© 2025, Denver Technologies, Inc\0"
+            VALUE "LegalCopyright",   "{copyright}\0"
             VALUE "InternalName",     "\0"
             VALUE "OriginalFilename", "\0"
-            VALUE "ProductName",      "Warp\0"
+            VALUE "ProductName",      "{product_name}\0"
             VALUE "ProductVersion",   "{version}\0"
         END
     END

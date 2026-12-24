@@ -17,13 +17,14 @@ fn safe_browser_open_url_accepts_browser_safe_urls() {
 }
 
 #[test]
-fn safe_browser_open_url_accepts_warp_channel_urls() {
+fn safe_browser_open_url_accepts_product_channel_urls() {
     for scheme in [
         "warp",
         "warppreview",
         "warpdev",
         "warplocal",
         "warposs",
+        "aarvak",
         "warpintegration",
     ] {
         let url = format!("{scheme}://action/focus_cloud_mode");

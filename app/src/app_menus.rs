@@ -8,6 +8,7 @@ use enclose::enclose;
 use itertools::Itertools;
 use settings::Setting as _;
 use settings::manager::SettingsManager;
+use warp_core::channel::{Channel, ChannelState};
 use warp_core::context_flag::ContextFlag;
 use warp_core::features::runtime_flags_menu_items;
 use warp_errors::{report_error, report_if_error};
@@ -140,6 +141,11 @@ fn updateable_custom_item_without_checkmark(action: CustomAction, ctx: &AppConte
 }
 
 fn make_new_app_menu(ctx: &AppContext) -> Menu {
+    let product_name = if ChannelState::channel() == Channel::Oss {
+        "AARVAK"
+    } else {
+        "Warp"
+    };
     let mut menu_items = vec![updateable_custom_item_without_checkmark(
         CustomAction::ShowAboutWarp,
         ctx,
@@ -207,7 +213,7 @@ fn make_new_app_menu(ctx: &AppContext) -> Menu {
     menu_items.push(MenuItem::Standard(StandardAction::ShowAllApps));
     menu_items.push(MenuItem::Separator);
     menu_items.push(MenuItem::Custom(CustomMenuItem::new(
-        "Set Warp as Default Terminal",
+        format!("Set {product_name} as Default Terminal"),
         move |ctx| {
             DefaultTerminal::handle(ctx).update(ctx, |default_terminal, ctx| {
                 default_terminal.make_warp_default(ctx)
@@ -242,7 +248,7 @@ fn make_new_app_menu(ctx: &AppContext) -> Menu {
         None,
     )));
     menu_items.push(MenuItem::Standard(StandardAction::Quit));
-    Menu::new("Warp", menu_items)
+    Menu::new(product_name, menu_items)
 }
 
 fn make_new_file_menu(ctx: &AppContext) -> Menu {
@@ -298,7 +304,7 @@ fn make_new_edit_menu(ctx: &AppContext) -> Menu {
     ];
     let group_5 = vec![
         MenuItem::Custom(CustomMenuItem::new(
-            "Use Warp's Prompt",
+            format!("Use {product_name}'s Prompt"),
             move |ctx| ctx.dispatch_global_action("app:toggle_user_ps1", &()),
             move |_props, ctx| MenuItemPropertyChanges {
                 checked: Some(

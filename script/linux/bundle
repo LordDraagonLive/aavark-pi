@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds a Warp binary and bundles it up for distribution.
+# Builds an application binary and bundles it up for distribution.
 
 set -e
 
@@ -143,6 +143,19 @@ if [[ "$ARTIFACT" == "tui" && "$BUILD" == "true" && "$BUILD_ARCH" != "$HOST_ARCH
   exit 1
 fi
 
+# AARVAK's apt/rpm repositories and signing keys are not configured yet. Do not
+# create packages that register Warp's repositories on users' machines.
+if [[ "$RELEASE_CHANNEL" == "oss" ]]; then
+  for package in "${PACKAGES[@]}"; do
+    case "$package" in
+      deb|rpm|arch)
+        echo "Error: AARVAK does not yet have a package repository for $package. Use AppImage until its repository is configured." >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
 # Statically compile the CLI and warpctrl artifacts so they can run on older Linux distros.
 if [[ "$ARTIFACT" == "cli" || "$ARTIFACT" == "warpctrl" ]]; then
   TARGET_TRIPLE="${BUILD_ARCH}-unknown-linux-musl"
@@ -225,8 +238,9 @@ elif [[ $RELEASE_CHANNEL = "stable" ]]; then
   APP_NAME="Warp"
 elif [[ $RELEASE_CHANNEL = "oss" ]]; then
   WARP_BIN="warp-oss"
-  BINARY_NAME="warp-oss"
-  APP_NAME="WarpOss"
+  BINARY_NAME="aarvak"
+  APP_NAME="AARVAK"
+  BUNDLE_ID_PREFIX="dev.aarvak"
   # The OSS channel does not ship Sentry, so drop the crash_reporting feature
   # (which would otherwise pull in the Sentry SDK as a dependency).
   FEATURES="release_bundle"
@@ -234,11 +248,12 @@ fi
 
 # Artifact-specific binary naming
 if [[ "$ARTIFACT" == "cli" ]]; then
-  # For CLI artifacts, use oz instead of warp as the binary name.  The OSS
-  # channel is an exception: its CLI command name is `warp-oss`, matching
-  # `Channel::cli_command_name` in the Rust source.
+  # For CLI artifacts, use oz instead of warp as the binary name. The OSS
+  # command name is AARVAK's product name.
   if [[ $RELEASE_CHANNEL != "oss" ]]; then
     BINARY_NAME="${BINARY_NAME/warp/oz}"
+  elif [[ "$ARTIFACT" == "cli" ]]; then
+    BINARY_NAME="aarvak"
   fi
 elif [[ "$ARTIFACT" == "warpctrl" ]]; then
   BINARY_NAME="warpctrl"
@@ -280,7 +295,7 @@ if [[ -n "$EXTRA_FEATURES" ]]; then
   fi
 fi
 
-BUNDLE_ID="dev.warp.$APP_NAME"
+BUNDLE_ID="${BUNDLE_ID_PREFIX:-dev.warp}.$APP_NAME"
 EXECUTABLE_PATH="$CARGO_TARGET_OUTPUT_DIR/$WARP_BIN"
 DEBUG_EXECUTABLE_PATH="$EXECUTABLE_PATH.debug"
 
@@ -303,7 +318,7 @@ fi
 
 # Build the binary.
 if [[ "$BUILD" == "true" ]]; then
-  echo "Building and bundling Warp for channel $RELEASE_CHANNEL and bundle id $BUNDLE_ID"
+  echo "Building and bundling $APP_NAME for channel $RELEASE_CHANNEL and bundle id $BUNDLE_ID"
   if [[ "$ARTIFACT" == "tui" ]]; then
     cargo build -p warp_tui --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$WARP_TUI_FEATURES"
   else
