@@ -156,8 +156,8 @@ if ("$CHANNEL" -eq 'local') {
     $APP_NAME = 'Warp'
 } elseif ("$CHANNEL" -eq 'oss') {
     $WARP_BIN = 'warp-oss'
-    $BINARY_NAME = 'warp-oss.exe'
-    $APP_NAME = 'WarpOss'
+    $BINARY_NAME = 'aarvak.exe'
+    $APP_NAME = 'AARVAK'
     # The OSS channel does not ship Sentry, so drop the crash_reporting feature
     # (which would otherwise pull in the Sentry SDK as a dependency).
     $FEATURES = 'release_bundle,gui'
@@ -202,7 +202,7 @@ if ($IS_TUI) {
     # macOS and Linux `--artifact cli` builds. Filtering (rather than overwriting) $FEATURES is
     # required so per-channel additions above -- e.g. preview_channel, required by the `preview`
     # cargo target -- survive into the CLI build.
-    $BINARY_NAME = "$WARP_BIN.exe"
+    $BINARY_NAME = if ("$CHANNEL" -eq 'oss') { 'aarvak.exe' } else { "$WARP_BIN.exe" }
     $FEATURES = (($FEATURES -split ',') | Where-Object { $_ -ne 'gui' }) -join ','
     $FEATURES = "$FEATURES,standalone"
 } else {
@@ -211,7 +211,11 @@ if ($IS_TUI) {
 }
 
 $BINARY_PATH = "$CARGO_TARGET_OUTPUT_DIR\$BINARY_NAME"
-$BUNDLE_ID = "dev.warp.$APP_NAME"
+$BUNDLE_ID = if ("$CHANNEL" -eq 'oss' -and -not $IS_TUI) {
+    "dev.aarvak.$APP_NAME"
+} else {
+    "dev.warp.$APP_NAME"
+}
 $INSTALLER_OUTPUT_DIR = "$WINDOWS_INSTALLER_DIR\Output"
 $INSTALLER_NAME = "$($APP_NAME)$($FILE_ENDING)"
 $INSTALLER_PATH = "$($INSTALLER_OUTPUT_DIR)\$($INSTALLER_NAME).exe"
@@ -245,19 +249,24 @@ if ($DEBUG_BUILD) {
 if ($CHECK_ONLY) {
     cargo check -p $CARGO_PACKAGE --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" --target $PLATFORM_TARGET
     if (-Not $?) {
-        Write-Error "Failed to verify Warp $WARP_BIN compilation with profile $CARGO_PROFILE"
+        Write-Error "Failed to verify $APP_NAME compilation with profile $CARGO_PROFILE"
         exit 1
     }
     exit 0
 }
 
 if (-Not $SKIP_BUILD_BINARY) {
-    Write-Output "Building Warp for channel $CHANNEL and bundle id $BUNDLE_ID"
+    Write-Output "Building $APP_NAME for channel $CHANNEL and bundle id $BUNDLE_ID"
     $env:CARGO_BIN_NAME = $CHANNEL
     $env:WARP_APP_NAME = $APP_NAME
+    if ("$CHANNEL" -eq 'oss' -and -not $IS_TUI) {
+        $env:WARP_COMPANY_NAME = 'AARVAK contributors'
+        $env:WARP_COPYRIGHT = 'Copyright (c) 2026 AARVAK contributors'
+        $env:WARP_PRODUCT_NAME = 'AARVAK'
+    }
     cargo build -p $CARGO_PACKAGE --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" --target $PLATFORM_TARGET
     if (-Not $?) {
-        Write-Error "Failed to build Warp $WARP_BIN binary with profile $CARGO_PROFILE"
+        Write-Error "Failed to build $APP_NAME binary with profile $CARGO_PROFILE"
         exit 1
     }
 
@@ -343,7 +352,7 @@ if ($IS_CLI) {
     exit 0
 }
 
-Write-Output 'Building Warp installer'
+Write-Output "Building $APP_NAME installer"
 $ISCC_ARGS = @(
     "$INSTALLER_SCRIPT",
     "/DReleaseChannel=$CHANNEL",

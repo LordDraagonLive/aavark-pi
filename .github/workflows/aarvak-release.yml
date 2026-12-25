@@ -1,0 +1,201 @@
+name: AARVAK Release
+
+on:
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semantic version for the GitHub prerelease, without the v prefix.
+        required: true
+        type: string
+        default: 0.1.0-alpha.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aarvak-release-${{ github.event.pull_request.number || inputs.version || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  validate_release:
+    name: Validate release request
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Validate version and target branch
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/master" ]]; then
+            echo "::error::AARVAK releases must be dispatched from master."
+            exit 1
+          fi
+
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Version must be semantic versioning without a v prefix."
+            exit 1
+          fi
+
+          TAG="v$VERSION"
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/$TAG" > "$RUNNER_TEMP/tag-check" 2>&1
+          tag_status=$?
+          set -e
+
+          if [[ "$tag_status" -eq 0 ]]; then
+            git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+            existing_commit="$(git rev-parse "$TAG^{commit}")"
+            if [[ "$existing_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $TAG already points to a different commit."
+              exit 1
+            fi
+
+            if gh release view "$TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/release-draft"; then
+              if [[ "$(cat "$RUNNER_TEMP/release-draft")" != "true" ]]; then
+                echo "::error::Release $TAG has already been published."
+                exit 1
+              fi
+            fi
+          elif [[ "$tag_status" -ne 2 ]]; then
+            cat "$RUNNER_TEMP/tag-check"
+            echo "::error::Could not check whether tag $TAG already exists."
+            exit "$tag_status"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+  build_linux:
+    name: Build Linux AppImage
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+      GIT_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || format('v0.0.0-pr.{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: ./.github/actions/prepare_environment
+        with:
+          target_os: linux
+          is_self_hosted: false
+          install_release_deps: true
+
+      - name: Install linuxdeploy
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          script/linux/install_linuxdeploy
+        shell: bash
+
+      - name: Build AARVAK AppImage
+        id: bundle
+        run: script/bundle --channel oss --release-tag "$GIT_RELEASE_TAG" --packages appimage --arch x86_64
+        shell: bash
+
+      - name: Archive AppImage
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aarvak-linux-appimage
+          if-no-files-found: error
+          path: ${{ steps.bundle.outputs.packages_dir }}/AARVAK-x86_64.AppImage
+
+  build_windows:
+    name: Build Windows installer
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/master' }}
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      GIT_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || format('v0.0.0-pr.{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: ./.github/actions/prepare_environment
+        with:
+          target_os: windows
+          is_self_hosted: false
+          install_release_deps: true
+
+      - name: Build unsigned AARVAK installer
+        id: bundle
+        run: script/bundle --channel oss --release-tag "$GIT_RELEASE_TAG" --arch x64
+        shell: bash
+
+      - name: Archive Windows installer
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aarvak-windows-installer
+          if-no-files-found: error
+          path: ${{ steps.bundle.outputs.installer_path }}
+
+  publish_release:
+    name: Publish GitHub prerelease
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' }}
+    needs:
+      - validate_release
+      - build_linux
+      - build_windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aarvak-linux-appimage
+          path: artifacts
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aarvak-windows-installer
+          path: artifacts
+
+      - name: Create checksums and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate_release.outputs.tag }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          cd artifacts
+          sha256sum AARVAK-x86_64.AppImage AARVAKSetup.exe | sort -k 2 > SHA256SUMS
+
+          cat > release-notes.md << EOF
+          This is an early AARVAK prerelease for manual downloads.
+
+          - Linux x86_64: AppImage
+          - Windows x64: unsigned installer
+          - Automatic updates are not configured.
+          - macOS builds are not included.
+          EOF
+
+          if ! gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > release-draft; then
+            gh release create "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --title "AARVAK $VERSION" \
+              --notes-file release-notes.md \
+              --draft \
+              --prerelease
+          elif [[ "$(cat release-draft)" != "true" ]]; then
+            echo "::error::Release $RELEASE_TAG has already been published."
+            exit 1
+          fi
+
+          gh release upload "$RELEASE_TAG" \
+            AARVAK-x86_64.AppImage \
+            AARVAKSetup.exe \
+            SHA256SUMS \
+            --clobber
+
+          release_id="$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+            --field draft=false \
+            --field prerelease=true
+        shell: bash

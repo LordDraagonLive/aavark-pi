@@ -13,6 +13,7 @@ jobs:
   compute_channel:
     name: Compute release channel
     runs-on: ubuntu-latest
+    if: github.repository_owner == 'warpdotdev'
     outputs:
       channel: ${{ steps.compute-channel.outputs.channel }}
     steps:
