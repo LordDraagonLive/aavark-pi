@@ -23,7 +23,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: aarvak-release-${{ github.event.pull_request.number || inputs.version || github.run_id }}
@@ -144,6 +144,9 @@ jobs:
       - validate_release
     if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.artifact_run_id == '') || (github.event_name == 'pull_request' && (github.event.action != 'closed' || (github.event.pull_request.merged && contains(github.event.pull_request.labels.*.name, 'release'))))) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 360
     env:
       APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -181,6 +184,9 @@ jobs:
       - validate_release
     if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.artifact_run_id == '') || (github.event_name == 'pull_request' && (github.event.action != 'closed' || (github.event.pull_request.merged && contains(github.event.pull_request.labels.*.name, 'release'))))) }}
     runs-on: windows-latest
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 360
     env:
       GIT_RELEASE_TAG: ${{ needs.validate_release.outputs.tag || format('v0.0.0-pr.{0}', github.run_number) }}
