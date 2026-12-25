@@ -2,15 +2,20 @@ name: AARVAK Release
 
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
     branches:
       - master
   workflow_dispatch:
     inputs:
       version:
-        description: Semantic version for the GitHub prerelease, without the v prefix.
-        required: true
+        description: Optional semantic version override; leave blank to increment the patch version.
+        required: false
         type: string
-        default: 0.1.0-alpha.1
+        default: ""
 
 permissions:
   contents: read
@@ -22,10 +27,12 @@ concurrency:
 jobs:
   validate_release:
     name: Validate release request
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged && contains(github.event.pull_request.labels.*.name, 'release')) }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      publish: ${{ steps.validate.outputs.publish }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
@@ -33,11 +40,32 @@ jobs:
         id: validate
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           if [[ "$GITHUB_REF" != "refs/heads/master" ]]; then
             echo "::error::AARVAK releases must be dispatched from master."
             exit 1
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "$VERSION_INPUT" ]]; then
+            VERSION="$VERSION_INPUT"
+          else
+            latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | .tag_name] | .[0] // empty')"
+            if [[ -z "$latest_tag" ]]; then
+              VERSION="0.1.0"
+            else
+              latest_version="${latest_tag#v}"
+              if [[ "$latest_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+                major="${BASH_REMATCH[1]}"
+                minor="${BASH_REMATCH[2]}"
+                patch="$((BASH_REMATCH[3] + 1))"
+                VERSION="$major.$minor.$patch"
+              else
+                echo "::error::Latest release tag $latest_tag is not a supported semantic version."
+                exit 1
+              fi
+            fi
           fi
 
           if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
@@ -72,16 +100,20 @@ jobs:
           fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
         shell: bash
 
   build_linux:
     name: Build Linux AppImage
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/master' }}
+    needs:
+      - validate_release
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.action != 'closed' || (github.event.pull_request.merged && contains(github.event.pull_request.labels.*.name, 'release'))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
       APPIMAGE_EXTRACT_AND_RUN: "1"
-      GIT_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || format('v0.0.0-pr.{0}', github.run_number) }}
+      GIT_RELEASE_TAG: ${{ needs.validate_release.outputs.tag || format('v0.0.0-pr.{0}', github.run_number) }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
@@ -111,11 +143,13 @@ jobs:
 
   build_windows:
     name: Build Windows installer
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/master' }}
+    needs:
+      - validate_release
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.action != 'closed' || (github.event.pull_request.merged && contains(github.event.pull_request.labels.*.name, 'release'))))) }}
     runs-on: windows-latest
     timeout-minutes: 360
     env:
-      GIT_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || format('v0.0.0-pr.{0}', github.run_number) }}
+      GIT_RELEASE_TAG: ${{ needs.validate_release.outputs.tag || format('v0.0.0-pr.{0}', github.run_number) }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
@@ -139,7 +173,7 @@ jobs:
 
   publish_release:
     name: Publish GitHub prerelease
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' }}
+    if: ${{ needs.validate_release.outputs.publish == 'true' && github.ref == 'refs/heads/master' }}
     needs:
       - validate_release
       - build_linux
@@ -163,7 +197,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.validate_release.outputs.tag }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate_release.outputs.version }}
         run: |
           cd artifacts
           sha256sum AARVAK-x86_64.AppImage AARVAKSetup.exe | sort -k 2 > SHA256SUMS

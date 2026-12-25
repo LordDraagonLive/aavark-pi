@@ -26,10 +26,12 @@ until AARVAK has its own package repositories and signing keys.
 
 ## Releases
 
-Pull requests build and package-check the Linux x86_64 AppImage and unsigned Windows x64 installer;
-they do not publish releases. After reviewed changes are merged to `master`, an owner can manually
-dispatch the **AARVAK Release** workflow with a new semantic version. The initial prerelease is
-intended for manual downloads only; automatic updates and macOS signing are not configured.
+Pull requests build and package-check the Linux x86_64 AppImage and unsigned Windows x64 installer.
+Merging a pull request labeled `release` to `master` publishes a prerelease with an automatically
+incremented patch version. The AppImage, Windows installer, and checksums are attached to the
+GitHub Release. The **AARVAK Release** workflow can also be dispatched manually; leave the version
+blank to auto-increment the patch, or provide an explicit semantic version. Automatic updates and
+macOS signing are not configured.
 
 ## Contributing
 
