@@ -9,6 +9,11 @@ on:
         required: false
         default: '7'
         type: string
+
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   update_pr_review:
     if: github.repository_owner == 'warpdotdev'

@@ -20,6 +20,10 @@ on:
           - weekly
           - all
 
+permissions:
+  contents: read
+  packages: read
+
 env:
   CONFIG_FILE: ".github/workflows/release_configurations.json"
   # The day of the week when the weekly release should be cut.  This is a value

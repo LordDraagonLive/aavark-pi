@@ -13,6 +13,10 @@ on:
         type: choice
         options: [sync, escalation]
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   sync:
     if: (github.event_name == 'push' || inputs.action == 'sync') && github.repository_owner == 'warpdotdev'

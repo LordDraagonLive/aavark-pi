@@ -9,6 +9,10 @@ name: Cut New Release Candidate
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   compute_channel:
     name: Compute release channel

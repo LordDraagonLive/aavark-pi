@@ -14,6 +14,10 @@ on:
   pull_request:
     types: [opened, reopened, edited, synchronize, ready_for_review]
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   check:
     name: Verify PR base is the default branch

@@ -6,6 +6,10 @@ on:
   pull_request_review:
     types: [submitted]
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   check_owners:
     name: Check OWNERS approval

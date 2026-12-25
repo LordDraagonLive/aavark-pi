@@ -19,6 +19,10 @@ on:
 
 name: Populate Build Cache
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   populate_build_cache:
     name: CI
