@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AARVAK
+GenericName=Coding Agent
+Comment=Native GUI for the pi coding agent
+Exec=aarvak %u
+Icon=aarvak
+Terminal=false
+Categories=Development;
+Keywords=pi;agent;coding;ai;
+StartupNotify=true
+StartupWMClass=aarvak
+MimeType=x-scheme-handler/aarvak;
