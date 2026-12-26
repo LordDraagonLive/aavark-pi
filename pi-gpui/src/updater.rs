@@ -29,14 +29,14 @@ use crate::pi::Version;
 use crate::release_signature;
 use crate::settings::{AutoUpdate, Settings};
 
-pub const REPOSITORY: &str = "bytesbay/pi-gpui";
-const BUNDLE_ID: &str = "dev.pi-gpui.app";
+pub const REPOSITORY: &str = "LordDraagonLive/aavark-pi";
+const BUNDLE_ID: &str = "com.aarvak.desktop";
 /// The code signature a macOS update must carry: the release's identifier,
 /// signed with a Developer ID certificate of the team that signs the
 /// releases (README "Signing"). The fields are Apple's: the anchor is
 /// Apple's root, the 6.1.13 extension marks a Developer ID Application
 /// certificate and `subject.OU` is the team.
-const CODE_REQUIREMENT: &str = "=identifier \"dev.pi-gpui.app\" and anchor apple generic \
+const CODE_REQUIREMENT: &str = "=identifier \"com.aarvak.desktop\" and anchor apple generic \
      and certificate leaf[field.1.2.840.113635.100.6.1.13] \
      and certificate leaf[subject.OU] = \"G5K3YQC328\"";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);

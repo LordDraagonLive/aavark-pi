@@ -1,0 +1,35 @@
+name: AARVAK release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.86.0
+      - name: Build AARVAK
+        shell: pwsh
+        run: pwsh -File pi-gpui/script/bundle-windows.ps1
+      - name: Create checksum
+        shell: pwsh
+        run: |
+          $asset = Get-ChildItem pi-gpui/target/release/aarvak-*-windows.zip | Select-Object -First 1
+          (Get-FileHash $asset.FullName -Algorithm SHA256).Hash + "  " + $asset.Name | Set-Content "$($asset.FullName).sha256"
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v0.1.0-${{ github.run_number }}"
+          git tag $tag $env:GITHUB_SHA
+          git push origin $tag
+          gh release create $tag pi-gpui/target/release/aarvak-*-windows.zip pi-gpui/target/release/*.sha256 --title "AARVAK $tag" --generate-notes

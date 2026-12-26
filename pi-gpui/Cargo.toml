@@ -1,5 +1,5 @@
 [package]
-name = "pi-gpui"
+name = "aarvak"
 # The app's own version; supported pi versions are in src/pi.rs (MIN_PI, TESTED_PI).
 version = "0.3.2"
 edition = "2024"

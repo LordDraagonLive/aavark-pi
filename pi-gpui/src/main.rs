@@ -68,7 +68,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     migrate_data_directory();
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
-        println!("pi-gpui {}", env!("CARGO_PKG_VERSION"));
+        println!("AARVAK {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     // Release tooling: the pi versions this build supports, as JSON.
@@ -155,7 +155,7 @@ fn main() {
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
         cx.on_action(|_: &About, cx| {
-            cx.open_url("https://github.com/bytesbay/pi-gpui");
+            cx.open_url("https://github.com/LordDraagonLive/aavark-pi");
         });
         // pi on other machines goes on when the app ends.
         cx.on_app_quit(|_| {
@@ -185,7 +185,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Draw our own title bar; macOS keeps the traffic lights.
             titlebar: Some(TitlebarOptions {
-                title: Some("Pi GPUI".into()),
+                title: Some("AARVAK".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(hub::traffic_light_position(settings::Settings::get(
                     cx,
@@ -195,7 +195,7 @@ fn main() {
             // (window_frame.rs); app_id matches the .desktop file for the icon.
             window_decorations: (!cfg!(target_os = "macos"))
                 .then_some(gpui::WindowDecorations::Client),
-            app_id: Some("pi-gpui".into()),
+            app_id: Some("com.aarvak.desktop".into()),
             ..Default::default()
         };
 

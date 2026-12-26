@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
-	<string>pi-gpui</string>
+	<string>aarvak</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.pi-gpui.app</string>
+	<string>dev.aarvak.app</string>
 	<key>CFBundleName</key>
-	<string>Pi GPUI</string>
+	<string>AARVAK</string>
 	<key>CFBundleDisplayName</key>
-	<string>Pi GPUI</string>
+	<string>AARVAK</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
@@ -22,15 +22,15 @@
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<!-- pi-gpui://open?workspace=...&session=... (src/open_url.rs), used by `/gpui` in pi. -->
+	<!-- aarvak://open?workspace=...&session=... (src/open_url.rs), used by `/gpui` in pi. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>dev.pi-gpui.app</string>
+			<string>dev.aarvak.app</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>pi-gpui</string>
+				<string>aarvak</string>
 			</array>
 		</dict>
 	</array>
