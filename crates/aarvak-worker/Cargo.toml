@@ -1,0 +1,8 @@
+[package]
+name = "aarvak-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aarvak-core = { path = "../aarvak-core" }
