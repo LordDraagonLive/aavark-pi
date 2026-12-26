@@ -6,6 +6,8 @@ version = 4
 name = "aarvak"
 version = "0.3.2"
 dependencies = [
+ "aarvak-core",
+ "aarvak-worker",
  "base64 0.23.1",
  "block",
  "fluent-bundle",
@@ -30,6 +32,22 @@ dependencies = [
  "usvg",
  "windows 0.61.3",
  "winresource",
+]
+
+[[package]]
+name = "aarvak-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "aarvak-worker"
+version = "0.1.0"
+dependencies = [
+ "aarvak-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

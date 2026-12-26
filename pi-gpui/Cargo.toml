@@ -10,6 +10,8 @@ publish = false
 members = ["crates/host"]
 
 [dependencies]
+aarvak-core = { path = "../crates/aarvak-core" }
+aarvak-worker = { path = "../crates/aarvak-worker" }
 # The program that keeps pi alive on another machine, and the code it shares
 # with the app (session files, search).
 pi-gpui-host = { path = "crates/host" }

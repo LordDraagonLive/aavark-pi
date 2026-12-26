@@ -46,6 +46,7 @@ mod text_input;
 mod ui;
 mod updater;
 mod window_frame;
+mod worker;
 
 use std::path::PathBuf;
 
@@ -65,6 +66,9 @@ actions!(
 );
 
 fn main() {
+    if worker::maybe_run_companion() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     migrate_data_directory();
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
