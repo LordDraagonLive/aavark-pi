@@ -1,4 +1,4 @@
-//! One app per user. macOS routes `pi-gpui://` links and reopening to the
+//! One AARVAK app per user. macOS routes `aarvak://` links and reopening to the
 //! running app by itself; on Linux and Windows every launch (from the dock, a
 //! link handler or a terminal) is a new process. The first one listens on a
 //! socket (`$XDG_RUNTIME_DIR` on Linux, a named pipe on Windows); later ones
@@ -190,9 +190,9 @@ mod windows_impl {
             })
             .collect();
         let name = if cfg!(debug_assertions) {
-            format!("pi-gpui-{user}-dev")
+            format!("aarvak-{user}-dev")
         } else {
-            format!("pi-gpui-{user}")
+            format!("aarvak-{user}")
         };
         Some(format!(r"\\.\pipe\{name}").encode_utf16().collect())
     }

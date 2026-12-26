@@ -82,12 +82,11 @@ fn main() {
         print!("{}", two_face::acknowledgement::listing().to_md());
         return;
     }
-    // Usage: pi-gpui [workspace | pi-gpui://link]. A workspace is added to
-    // the sidebar and a new session is opened in it. Linux link handlers pass
-    // the link as the argument (resources/pi-gpui.desktop).
+    // Usage: aarvak [workspace | aarvak://link]. A workspace is added to
+    // the sidebar and a new session is opened in it.
     let initial_link = std::env::args()
         .nth(1)
-        .filter(|argument| argument.starts_with("pi-gpui:"));
+        .filter(|argument| argument.starts_with("aarvak:"));
     let initial_workspace = std::env::args_os()
         .nth(1)
         .filter(|_| initial_link.is_none())
