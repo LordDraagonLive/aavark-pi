@@ -1,1 +1,13 @@
 /target/
+**/target/
+# Local test/extracted bundles and debug artifacts
+/aarvak-test/
+**/*.exe
+**/*.pdb
+**/*.d
+**/*.dll
+**/*.lib
+**/*.exp
+**/*.zip
+**/*.log
+
