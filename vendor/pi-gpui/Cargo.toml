@@ -1,0 +1,93 @@
+[package]
+name = "pi-gpui"
+# The app's own version; supported pi versions are in src/pi.rs (MIN_PI, TESTED_PI).
+version = "0.3.2"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+members = ["crates/host"]
+
+[dependencies]
+# The program that keeps pi alive on another machine, and the code it shares
+# with the app (session files, search).
+pi-gpui-host = { path = "crates/host" }
+# runtime_shaders: compile Metal shaders at startup instead of requiring the
+# separately downloaded Metal Toolchain (`xcrun metal`) at build time.
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+futures = "0.3"
+serde_json = "1"
+unicode-segmentation = "1"
+# Both already come with gpui; used to drag the window by our own title bar.
+raw-window-handle = "0.6"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+pulldown-cmark-to-cmark = "23"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
+base64 = "0.23.1"
+# The signature of a release and the hash of a download (src/release_signature.rs).
+# minisign-verify has no dependencies; sha2 already comes with gpui.
+minisign-verify = "0.3.2"
+sha2 = "0.10"
+# Interface texts in the user's language (src/i18n.rs): Fluent catalogs, the
+# plural rules of each language, and the system's language list.
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+# Already comes with gpui.
+sys-locale = "0.3"
+# Already comes with gpui; session search (⌘⇧F).
+regex = "1"
+# Already comes with gpui; local time for message timestamps.
+libc = "0.2"
+# Already comes with gpui; decodes plugin view frames without the async asset cache.
+# BMP and TIFF are what Windows and macOS screenshots put on the clipboard.
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "tiff"] }
+# Already comes with gpui; reads an SVG's size before the file viewer renders it.
+usvg = { version = "0.45", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = "0.2"
+# Already comes with gpui; Objective-C blocks for the folder picker's completion handler.
+block = "0.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Already comes with gpui; the Win32 calls gpui 0.2.2 does not wrap: the trash,
+# the clipboard's file list, process liveness, local time and ConPTY.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+# Puts the app icon and name into the .exe (build.rs).
+winresource = { version = "0.1", default-features = false }
+
+[profile.dev]
+# GPUI is slow in unoptimized builds; optimize dependencies, keep our code debuggable.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# The host program is uploaded over ssh: small matters more than fast.
+[profile.host]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# gpui 0.2.2 pulls xim-ctext 0.3.0 from crates.io, which can't decode the
+# GB2312 and EUC-KR text ibus sends over XIM, and zed-xim panics on it. Zed
+# builds against the fixed decoder in its own xim-rs fork; use the same one.
+[patch.crates-io]
+xim-ctext = { git = "https://github.com/zed-industries/xim-rs", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8" }

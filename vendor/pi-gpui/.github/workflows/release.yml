@@ -1,0 +1,327 @@
+# Publishes a release when a version tag is pushed (script/release.sh does
+# that). The app checks these releases and offers "Restart to update".
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  # The program the app copies to servers, for every system it runs on there.
+  # A Mac can build all four, and each app build below carries them.
+  host-programs:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: script/host-programs.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+          retention-days: 1
+          if-no-files-found: error
+
+  macos:
+    needs: host-programs
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # rust-toolchain.toml pins the compiler; rustup installs it on first use.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # Writes THIRD_PARTY_LICENSES.txt into the build (script/third-party-licenses.sh).
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      # The Developer ID certificate goes into a throwaway keychain that only
+      # this job uses. Secrets are set in the repository settings; see
+      # "Signing" in README.md.
+      - name: Import the signing certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          if [ -z "$identity" ]; then
+            echo "No Developer ID Application certificate in MACOS_CERTIFICATE_P12" >&2
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+
+      - name: Build the app bundle
+        run: script/bundle.sh
+
+      - name: Notarize
+        env:
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$API_KEY_P8" > "$APPLE_API_KEY_PATH"
+          script/notarize.sh "target/release/Pi GPUI.app"
+          rm "$APPLE_API_KEY_PATH"
+
+      - name: Package
+        run: |
+          asset="Pi-GPUI-$VERSION-aarch64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "target/release/Pi GPUI.app" "target/release/$asset"
+          echo "ASSET=target/release/$asset" >> "$GITHUB_ENV"
+          # Which pi versions this release supports; read by the app's updater.
+          "target/release/Pi GPUI.app/Contents/MacOS/pi-gpui" --pi-compat > target/release/pi-compat.json
+          cat target/release/pi-compat.json
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ASSET" target/release/pi-compat.json \
+            --title "Pi GPUI $VERSION" \
+            --generate-notes
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+  # Builds the same app for Intel Macs and adds its zip to the release the
+  # arm64 job created. The steps are the arm64 job's, minus the tests: the
+  # Intel runner needs about 25 minutes for them, and "CI macOS" already runs
+  # them on Intel for every change, the release commit included. If this job
+  # fails, the arm64 release is already out and the job can be run again.
+  macos-intel:
+    needs: [host-programs, macos]
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - name: Import the signing certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          if [ -z "$identity" ]; then
+            echo "No Developer ID Application certificate in MACOS_CERTIFICATE_P12" >&2
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+
+      - name: Build the app bundle
+        run: script/bundle.sh
+
+      - name: Notarize
+        env:
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$API_KEY_P8" > "$APPLE_API_KEY_PATH"
+          script/notarize.sh "target/release/Pi GPUI.app"
+          rm "$APPLE_API_KEY_PATH"
+
+      - name: Package and add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="Pi-GPUI-$VERSION-x86_64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "target/release/Pi GPUI.app" "target/release/$asset"
+          script/upload-release-asset.sh "target/release/$asset"
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+  # The Linux builds join the release the macOS job created. If one of them
+  # fails, the macOS release is already out and the job can be run again.
+  linux:
+    needs: [host-programs, macos]
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.04 keeps the glibc requirement low (2.35).
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: script/linux-deps.sh
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # Writes THIRD_PARTY_LICENSES.txt into the build (script/third-party-licenses.sh).
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+
+      - name: Build the tarball
+        run: script/bundle-linux.sh
+
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/upload-release-asset.sh target/release/pi-gpui-*-linux-*.tar.gz
+
+  # Added by the Windows port: joins the release the macOS job created, as
+  # the Linux builds do. Windows builds are not code-signed yet.
+  windows:
+    needs: [host-programs, macos]
+    env:
+      REQUIRE_HOST_PROGRAMS: 1
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # Writes THIRD_PARTY_LICENSES.txt into the build (script/third-party-licenses.sh).
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-programs
+          path: target/host-programs
+
+      - name: Build the zip
+        run: pwsh -File script/bundle-windows.ps1
+
+      # bash, not the runner's PowerShell: there "$GITHUB_REF_NAME" is empty
+      # and the star in the file name is not expanded.
+      - name: Add it to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/upload-release-asset.sh target/release/pi-gpui-*-windows.zip
+
+  # Signs the hashes of everything the jobs above uploaded. The app installs
+  # only what this signature covers, so until this job is done nobody is
+  # offered the release. It also runs when a build other than the arm64 Mac
+  # one failed: the systems that are up get their update, and running the
+  # failed job again signs the release again with its asset.
+  sign:
+    needs: [macos, macos-intel, linux, windows]
+    if: ${{ !cancelled() && needs.macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Download the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/release"
+
+      # The key is a repository secret; see "Signing" in README.md.
+      - name: Sign them
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/update-signing.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          script/sign-release.sh "$RUNNER_TEMP/release" "${GITHUB_REF_NAME#v}" "$key"
+
+      - name: Add the signature to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/upload-release-asset.sh "$RUNNER_TEMP/release/SHA256SUMS" "$RUNNER_TEMP/release/SHA256SUMS.minisig"

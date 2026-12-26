@@ -1,0 +1,38 @@
+{
+  "name": "pi-gpui",
+  "version": "0.2.1",
+  "description": "/gpui: move your terminal pi session into Pi GPUI, a native desktop GUI for the pi coding agent on macOS and Linux (Rust + GPUI)",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "pi-coding-agent",
+    "gpui",
+    "macos",
+    "linux",
+    "desktop",
+    "gui",
+    "coding-agent"
+  ],
+  "homepage": "https://pi-gpui.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bytesbay/pi-gpui.git",
+    "directory": "packages/pi-gpui"
+  },
+  "bugs": "https://github.com/bytesbay/pi-gpui/issues",
+  "author": "Miroslaw Shpak (https://github.com/bytesbay)",
+  "license": "MIT",
+  "files": [
+    "index.ts",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "image": "https://raw.githubusercontent.com/bytesbay/pi-gpui/main/docs/banner.png",
+    "video": "https://pi-gpui.dev/demo.mp4"
+  }
+}
