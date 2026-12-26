@@ -217,37 +217,35 @@ pub fn home_of(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The app's own files (settings, projects, plugins): `~/Library/Application
-/// Support/pi-gpui` on macOS, `$XDG_CONFIG_HOME/pi-gpui` (`~/.config/pi-gpui`)
-/// elsewhere.
+/// The app's own files (settings, projects, plugins) use the AARVAK-specific
+/// profile directory and never share Pi GPUI's application data.
 pub fn app_data_directory() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        return Some(home_directory()?.join("Library/Application Support/pi-gpui"));
+        return Some(home_directory()?.join("Library/Application Support/AARVAK"));
     }
     if cfg!(target_os = "windows") {
         return std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .map(|path| path.join("pi-gpui"))
-            .or_else(|| Some(home_directory()?.join("AppData/Roaming/pi-gpui")));
+            .map(|path| path.join("AARVAK"))
+            .or_else(|| Some(home_directory()?.join("AppData/Roaming/AARVAK")));
     }
-    Some(xdg_directory("XDG_CONFIG_HOME", ".config")?.join("pi-gpui"))
+    Some(xdg_directory("XDG_CONFIG_HOME", ".config")?.join("aarvak"))
 }
 
-/// Downloads that can be thrown away: `~/Library/Caches/pi-gpui` on macOS,
-/// `$XDG_CACHE_HOME/pi-gpui` (`~/.cache/pi-gpui`) elsewhere.
+/// Downloads that can be thrown away, stored in the AARVAK-specific cache.
 pub fn app_cache_directory() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        return Some(home_directory()?.join("Library/Caches/pi-gpui"));
+        return Some(home_directory()?.join("Library/Caches/AARVAK"));
     }
     if cfg!(target_os = "windows") {
         return std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .map(|path| path.join("pi-gpui/cache"))
-            .or_else(|| Some(home_directory()?.join("AppData/Local/pi-gpui/cache")));
+            .map(|path| path.join("AARVAK/cache"))
+            .or_else(|| Some(home_directory()?.join("AppData/Local/AARVAK/cache")));
     }
-    Some(xdg_directory("XDG_CACHE_HOME", ".cache")?.join("pi-gpui"))
+    Some(xdg_directory("XDG_CACHE_HOME", ".cache")?.join("aarvak"))
 }
 
 /// An XDG base directory; relative values are ignored, as the spec says.
