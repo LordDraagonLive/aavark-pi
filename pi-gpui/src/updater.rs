@@ -343,7 +343,7 @@ impl AutoUpdater {
                 .and_then(|name| name.to_str())
                 .unwrap_or("app")
         ));
-        let launch = bundle.join("bin/pi-gpui.exe");
+        let launch = bundle.join("bin/aarvak.exe");
         // The old folder moves aside first; Windows may hold it for a moment
         // after the app exits (a virus scanner, Explorer), so that is tried
         // for a few seconds. If the new folder then cannot take its place,
@@ -427,7 +427,7 @@ impl AutoUpdater {
     #[cfg(target_os = "windows")]
     fn relaunch_after_exit(&mut self, _cleanup: String, cx: &mut Context<Self>) {
         let launch = match &self.bundle {
-            Some(bundle) => bundle.join("bin/pi-gpui.exe"),
+            Some(bundle) => bundle.join("bin/aarvak.exe"),
             None => match std::env::current_exe() {
                 Ok(executable) => executable,
                 Err(error) => {
@@ -925,8 +925,8 @@ fn stage_windows(
         .arg(archive)
         .arg("-C")
         .arg(unpacked))?;
-    let app = unpacked.join("pi-gpui.app");
-    let binary = app.join("bin/pi-gpui.exe");
+    let app = unpacked.join("aarvak.app");
+    let binary = app.join("bin/aarvak.exe");
     let output = Command::new(&binary)
         .arg("--version")
         .output()

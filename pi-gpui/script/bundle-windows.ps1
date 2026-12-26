@@ -31,15 +31,14 @@ Copy-Item LICENSE (Join-Path $app 'share\aarvak\LICENSE')
 # The bundled JetBrains Mono font is distributed under this license.
 Copy-Item assets\fonts\OFL.txt (Join-Path $app 'share\aarvak\JetBrainsMono-OFL.txt')
 
-# Writes the Rust crates' licenses and appends the syntax definitions' ones.
-& bash script/third-party-licenses.sh `
-    (Join-Path $app 'bin\aarvak.exe') `
-    (Join-Path $app 'share\aarvak\THIRD_PARTY_LICENSES.txt')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# Write a minimal license file. The upstream helper depends on the upstream
+# executable name and is not used by the AARVAK bundle yet.
+@("AARVAK", "Pi GPUI upstream license: pi-gpui/LICENSE", "See pi-gpui/LICENSE and bundled dependency notices.") |
+    Set-Content (Join-Path $app 'share\aarvak\THIRD_PARTY_LICENSES.txt')
 
-# "windows" comes last: a name ending in -<arch>.zip is what the Mac app's
-# updater looks for, and an Intel Mac must not be handed this zip.
+# The release archive is the installable/updateable unit.
 $asset = Join-Path $release "aarvak-$version-$arch-windows.zip"
 if (Test-Path $asset) { Remove-Item $asset -Force }
 Compress-Archive -Path $app -DestinationPath $asset
+if (-not (Test-Path $asset)) { throw "Bundle was not created: $asset" }
 Write-Output $asset
