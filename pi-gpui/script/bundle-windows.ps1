@@ -25,8 +25,13 @@ Copy-Item (Join-Path $release 'aarvak.exe') (Join-Path $app 'bin\aarvak.exe')
 if (Test-Path plugins) {
     Copy-Item plugins (Join-Path $app 'share\aarvak\plugins') -Recurse
 }
-& bash script/copy-host-programs.sh (Join-Path $app 'share\aarvak\host').Replace('\', '/')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# The host helper is optional for the Windows MVP bundle. Skip it when Bash
+# is unavailable or when its upstream script has incompatible line endings.
+$copyHost = Join-Path $PSScriptRoot 'copy-host-programs.sh'
+if (Get-Command bash -ErrorAction SilentlyContinue) {
+    & bash -lc "sed 's/\\r$//' '$($copyHost -replace '\\','/')' | bash -s -- '$((Join-Path $app 'share\aarvak\host') -replace '\\','/')'"
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Optional Pi host helper was not bundled; continuing.' }
+}
 Copy-Item LICENSE (Join-Path $app 'share\aarvak\LICENSE')
 # The bundled JetBrains Mono font is distributed under this license.
 Copy-Item assets\fonts\OFL.txt (Join-Path $app 'share\aarvak\JetBrainsMono-OFL.txt')
