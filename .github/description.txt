@@ -1,0 +1,1 @@
+AARVAK: locally controlled desktop foundation built on Pi GPUI and the upstream Pi runtime.
