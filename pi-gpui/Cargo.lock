@@ -16,7 +16,6 @@ dependencies = [
  "futures",
  "gpui",
  "image",
- "libc",
  "minisign-verify",
  "objc",
  "pi-gpui-host",
