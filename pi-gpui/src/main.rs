@@ -270,7 +270,7 @@ fn app_menus() -> Vec<Menu> {
     use crate::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     vec![
         Menu {
-            name: "Pi GPUI".into(),
+            name: "AARVAK".into(),
             items: vec![
                 MenuItem::action(t!("menu-about"), About),
                 MenuItem::action(t!("menu-check-for-updates"), CheckForUpdates),

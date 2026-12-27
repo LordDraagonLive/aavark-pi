@@ -1,0 +1,97 @@
+name: AARVAK PR build
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+          components: rustfmt
+      - name: Check formatting
+        run: |
+          cargo fmt --check --all
+          cargo fmt --manifest-path pi-gpui/Cargo.toml --check --all
+
+  core-tests:
+    name: Core tests
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - name: Test AARVAK contracts and worker
+        run: cargo test --workspace --locked
+
+  desktop-check:
+    name: Desktop check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: bash pi-gpui/script/linux-deps.sh
+      - name: Test desktop
+        run: cargo test --manifest-path pi-gpui/Cargo.toml --workspace --locked
+
+  candidate-windows:
+    name: Windows candidate
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - name: Bundle Windows candidate
+        shell: pwsh
+        run: pwsh -File pi-gpui/script/bundle-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aarvak-pr-${{ github.event.pull_request.number || 'manual' }}-${{ github.sha }}-windows
+          path: pi-gpui/target/release/aarvak-*-windows.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  candidate-linux:
+    name: Linux candidate
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - name: Install Linux desktop dependencies
+        run: bash pi-gpui/script/linux-deps.sh
+      - name: Bundle Linux candidate
+        run: bash pi-gpui/script/bundle-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aarvak-pr-${{ github.event.pull_request.number || 'manual' }}-${{ github.sha }}-linux
+          path: pi-gpui/target/release/aarvak-*-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14

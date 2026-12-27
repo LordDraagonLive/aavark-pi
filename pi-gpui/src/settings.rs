@@ -1,4 +1,4 @@
-//! App settings, as in Zed: a JSON file (comments and trailing commas
+//! AARVAK app settings, as in Zed: a JSON file (comments and trailing commas
 //! allowed) is the source of truth. The app watches it and applies changes
 //! as soon as it is saved, so a person, the Settings page or a pi agent can
 //! all edit it. The Settings page rewrites only the value it changes and
@@ -38,7 +38,7 @@ pub const DEFAULT_CONTENT_WIDTH: f32 = 820.;
 /// The value of `content_max_width` that removes the limit.
 pub const CONTENT_WIDTH_FULL: &str = "full";
 
-const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
+const DEFAULT_FILE: &str = r#"// AARVAK settings.
 //
 // This file is the source of truth: the app applies changes as soon as it is
 // saved, and the Settings page (⌘, or Ctrl+,) writes here too.
@@ -54,11 +54,10 @@ const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
   // "pt-BR", "ja", or that of a file in the languages folder.
   "language": "system",
 
-  // New versions of the app: "auto" downloads them in the background and
-  // offers to restart, "ask" shows that there is one and downloads it when
-  // you click, "off" does not look for them; Check for Updates still does,
-  // and then asks. pi and its extensions are only updated when you click.
-  "auto_update": "auto",
+  // AARVAK V0.1.0 uses manual updates from the authorised GitHub Releases
+  // page. Automatic installation is disabled until AARVAK-owned release
+  // signing is configured. pi and its extensions update separately.
+  "auto_update": "off",
 
   // pi setups: a pi of its own for some projects, for example one agent
   // folder (accounts, settings, extensions) per Claude subscription. A
@@ -158,7 +157,7 @@ impl Default for Settings {
             ui_font_scale: 1.,
             scrollbar: ScrollbarShow::System,
             file_tabs: FileTabsPlacement::Tabs,
-            auto_update: AutoUpdate::Auto,
+            auto_update: AutoUpdate::Off,
             plugin_values: serde_json::Map::new(),
             pi_setups: Vec::new(),
             remote_setups: Vec::new(),
@@ -1204,13 +1203,13 @@ mod tests {
     #[test]
     fn auto_update_setting_is_auto_ask_or_off() {
         let setting = |text: &str| parse(text).unwrap().auto_update;
-        assert_eq!(setting("{}"), AutoUpdate::Auto);
+        assert_eq!(setting("{}"), AutoUpdate::Off);
         for option in AutoUpdate::OPTIONS {
             let text = set_top_level_value(DEFAULT_FILE, "auto_update", &json!(option.setting()));
             assert_eq!(setting(&text), option);
         }
         assert_eq!(setting(r#"{ "auto_update": " Ask " }"#), AutoUpdate::Ask);
-        assert_eq!(setting(r#"{ "auto_update": "never" }"#), AutoUpdate::Auto);
+        assert_eq!(setting(r#"{ "auto_update": "never" }"#), AutoUpdate::Off);
     }
 
     #[test]

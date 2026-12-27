@@ -7,9 +7,14 @@
 //! request opts in.
 
 use aarvak_core::{
-    ArtifactReference, EvidenceReference, GoalRecord, GoalState, RunRecord, RunState, TaskRecord,
-    TaskState,
+    ApprovalRecord, ApprovalState, ArtifactReference, EvidenceReference, GoalRecord, GoalState,
+    OccurrenceRecord, OccurrenceState, RunRecord, RunState, ScheduleRecord, ScheduleRecurrence,
+    TaskRecord, TaskState,
 };
+use chrono::{
+    DateTime, Datelike, Duration as ChronoDuration, LocalResult, TimeZone, Timelike, Utc,
+};
+use chrono_tz::Tz;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -21,12 +26,15 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const BERNARD_PROFILE: &str = include_str!("../../../pi-gpui/assets/bernard-profile.md");
+
 pub const MAX_CONCURRENT_RUNS: usize = 3;
 pub const MAX_DELEGATION_DEPTH: u8 = 1;
 pub const MAX_ITERATIONS: u32 = 20;
 pub const MAX_REVIEW_CYCLES: u32 = 2;
 pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 pub const DEFAULT_ABORT_GRACE: Duration = Duration::from_secs(3);
+pub const DEFAULT_SCHEDULE_LEASE_MS: u64 = 60_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,10 +228,14 @@ impl RunStore {
         Ok(artifacts)
     }
 
-    fn persist(&self, record: &RunRecord) -> io::Result<()> {
+    pub fn save(&self, record: &RunRecord) -> io::Result<()> {
         let directory = self.run_directory(&record.id)?;
         fs::create_dir_all(&directory)?;
         atomic_write_json(&directory.join("run.json"), record)
+    }
+
+    fn persist(&self, record: &RunRecord) -> io::Result<()> {
+        self.save(record)
     }
 }
 
@@ -473,6 +485,486 @@ impl GoalTaskStore {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct AutomationStore {
+    root: PathBuf,
+}
+
+struct StoreLock {
+    path: PathBuf,
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl AutomationStore {
+    pub fn new(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("schedules"))?;
+        fs::create_dir_all(root.join("occurrences"))?;
+        Ok(Self { root })
+    }
+
+    fn lock(&self, now_ms: u64) -> io::Result<StoreLock> {
+        let path = self.root.join("scheduler.lock");
+        for _ in 0..200 {
+            match OpenOptions::new().create_new(true).write(true).open(&path) {
+                Ok(mut file) => {
+                    writeln!(file, "{} {}", std::process::id(), now_ms)?;
+                    file.sync_all()?;
+                    return Ok(StoreLock { path });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let stale = fs::metadata(&path)
+                        .and_then(|metadata| metadata.modified())
+                        .ok()
+                        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                        .is_some_and(|age| age > Duration::from_secs(120));
+                    if stale {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "scheduler state is locked by another process",
+        ))
+    }
+
+    pub fn create_schedule(&self, schedule: ScheduleRecord) -> io::Result<()> {
+        validate_id(&schedule.id, "schedule")?;
+        if schedule.prompt.trim().is_empty() || schedule.timezone.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "schedule prompt and timezone are required",
+            ));
+        }
+        let path = self.schedule_path(&schedule.id)?;
+        if path.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "schedule already exists",
+            ));
+        }
+        atomic_write_json(&path, &schedule)
+    }
+
+    pub fn save_schedule(&self, schedule: &ScheduleRecord) -> io::Result<()> {
+        atomic_write_json(&self.schedule_path(&schedule.id)?, schedule)
+    }
+
+    pub fn load_schedule(&self, id: &str) -> io::Result<ScheduleRecord> {
+        read_json(&self.schedule_path(id)?)
+    }
+
+    pub fn save_occurrence(&self, occurrence: &OccurrenceRecord) -> io::Result<()> {
+        atomic_write_json(
+            &self.occurrence_path(&occurrence.schedule_id, occurrence.due_utc_ms)?,
+            occurrence,
+        )
+    }
+
+    pub fn list_schedules(&self) -> io::Result<Vec<ScheduleRecord>> {
+        let mut schedules = read_json_directory(&self.root.join("schedules"))?;
+        schedules.sort_by_key(|schedule: &ScheduleRecord| schedule.next_due_utc_ms);
+        Ok(schedules)
+    }
+
+    pub fn list_occurrences(&self, schedule_id: Option<&str>) -> io::Result<Vec<OccurrenceRecord>> {
+        let mut occurrences: Vec<OccurrenceRecord> =
+            read_json_directory(&self.root.join("occurrences"))?;
+        if let Some(schedule_id) = schedule_id {
+            occurrences.retain(|occurrence| occurrence.schedule_id == schedule_id);
+        }
+        occurrences.sort_by_key(|occurrence| occurrence.due_utc_ms);
+        Ok(occurrences)
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool, now_ms: u64) -> io::Result<ScheduleRecord> {
+        let mut schedule = self.load_schedule(id)?;
+        schedule.enabled = enabled;
+        schedule.updated_at_ms = now_ms;
+        schedule.version = schedule.version.saturating_add(1);
+        self.save_schedule(&schedule)?;
+        Ok(schedule)
+    }
+
+    pub fn claim_due(&self, now_ms: u64, stale_after_ms: u64) -> io::Result<Vec<OccurrenceRecord>> {
+        self.claim_due_with_lease(now_ms, stale_after_ms, DEFAULT_SCHEDULE_LEASE_MS)
+    }
+
+    pub fn claim_due_with_lease(
+        &self,
+        now_ms: u64,
+        stale_after_ms: u64,
+        lease_ms: u64,
+    ) -> io::Result<Vec<OccurrenceRecord>> {
+        let _lock = self.lock(now_ms)?;
+        let mut claimed = Vec::new();
+        for mut schedule in self.list_schedules()? {
+            if !schedule.enabled || schedule.next_due_utc_ms > now_ms {
+                continue;
+            }
+            let due = schedule.next_due_utc_ms;
+            let occurrence_path = self.occurrence_path(&schedule.id, due)?;
+            let stale = now_ms.saturating_sub(due) > stale_after_ms;
+            let token = format!("{}-{now_ms}-{}", schedule.id, std::process::id());
+            let occurrence = OccurrenceRecord {
+                schedule_id: schedule.id.clone(),
+                due_utc_ms: due,
+                state: if stale {
+                    OccurrenceState::Missed
+                } else {
+                    OccurrenceState::Claimed
+                },
+                run_id: None,
+                claimed_at_ms: now_ms,
+                lease_expires_at_ms: (!stale).then(|| now_ms.saturating_add(lease_ms)),
+                claim_token: (!stale).then_some(token),
+                manual: false,
+                attempt: 1,
+                outcome: stale.then(|| "stale occurrence skipped".into()),
+            };
+            match atomic_create_json(&occurrence_path, &occurrence) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+            schedule.last_outcome = occurrence.outcome.clone();
+            schedule.next_due_utc_ms =
+                next_due_utc_ms_in_timezone(&schedule.recurrence, due, &schedule.timezone)?;
+            if matches!(schedule.recurrence, ScheduleRecurrence::Once) {
+                schedule.enabled = false;
+            }
+            schedule.updated_at_ms = now_ms;
+            schedule.version = schedule.version.saturating_add(1);
+            if let Err(error) = self.save_schedule(&schedule) {
+                let _ = fs::remove_file(&occurrence_path);
+                return Err(error);
+            }
+            claimed.push(occurrence);
+        }
+        Ok(claimed)
+    }
+
+    pub fn reclaim_expired(&self, now_ms: u64, lease_ms: u64) -> io::Result<Vec<OccurrenceRecord>> {
+        let _lock = self.lock(now_ms)?;
+        let mut reclaimed = Vec::new();
+        for mut occurrence in self.list_occurrences(None)? {
+            if occurrence.state != OccurrenceState::Claimed
+                || occurrence.run_id.is_some()
+                || occurrence
+                    .lease_expires_at_ms
+                    .is_none_or(|expires| expires > now_ms)
+            {
+                continue;
+            }
+            occurrence.claimed_at_ms = now_ms;
+            occurrence.lease_expires_at_ms = Some(now_ms.saturating_add(lease_ms));
+            occurrence.claim_token = Some(format!(
+                "{}-{now_ms}-{}",
+                occurrence.schedule_id,
+                std::process::id()
+            ));
+            occurrence.attempt = occurrence.attempt.saturating_add(1);
+            occurrence.outcome = Some("expired claim reclaimed".into());
+            self.save_occurrence(&occurrence)?;
+            reclaimed.push(occurrence);
+        }
+        Ok(reclaimed)
+    }
+
+    pub fn create_run_now(&self, schedule_id: &str, now_ms: u64) -> io::Result<OccurrenceRecord> {
+        let _lock = self.lock(now_ms)?;
+        let schedule = self.load_schedule(schedule_id)?;
+        let mut due = now_ms;
+        while self.occurrence_path(&schedule.id, due)?.exists() {
+            due = due.saturating_add(1);
+        }
+        let occurrence = OccurrenceRecord {
+            schedule_id: schedule.id,
+            due_utc_ms: due,
+            state: OccurrenceState::Claimed,
+            run_id: None,
+            claimed_at_ms: now_ms,
+            lease_expires_at_ms: Some(now_ms.saturating_add(DEFAULT_SCHEDULE_LEASE_MS)),
+            claim_token: Some(format!("manual-{now_ms}-{}", std::process::id())),
+            manual: true,
+            attempt: 1,
+            outcome: Some("manual run requested".into()),
+        };
+        atomic_create_json(
+            &self.occurrence_path(&occurrence.schedule_id, occurrence.due_utc_ms)?,
+            &occurrence,
+        )?;
+        Ok(occurrence)
+    }
+
+    pub fn preview_next(&self, id: &str, count: usize) -> io::Result<Vec<u64>> {
+        let schedule = self.load_schedule(id)?;
+        preview_due_times(&schedule, count)
+    }
+
+    pub fn complete_occurrence(
+        &self,
+        schedule_id: &str,
+        due_utc_ms: u64,
+        run_id: Option<String>,
+        outcome: impl Into<String>,
+        success: bool,
+        now_ms: u64,
+    ) -> io::Result<OccurrenceRecord> {
+        self.finish_occurrence(
+            schedule_id,
+            due_utc_ms,
+            run_id,
+            outcome,
+            if success {
+                OccurrenceState::Completed
+            } else {
+                OccurrenceState::Failed
+            },
+            now_ms,
+        )
+    }
+
+    pub fn finish_occurrence(
+        &self,
+        schedule_id: &str,
+        due_utc_ms: u64,
+        run_id: Option<String>,
+        outcome: impl Into<String>,
+        state: OccurrenceState,
+        now_ms: u64,
+    ) -> io::Result<OccurrenceRecord> {
+        if !matches!(
+            state,
+            OccurrenceState::Completed
+                | OccurrenceState::Failed
+                | OccurrenceState::Cancelled
+                | OccurrenceState::Uncertain
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "occurrence final state must be terminal",
+            ));
+        }
+        let path = self.occurrence_path(schedule_id, due_utc_ms)?;
+        let mut occurrence: OccurrenceRecord = read_json(&path)?;
+        occurrence.state = state;
+        occurrence.run_id = run_id.clone();
+        occurrence.outcome = Some(outcome.into());
+        atomic_write_json(&path, &occurrence)?;
+        let mut schedule = self.load_schedule(schedule_id)?;
+        schedule.last_run_id = run_id;
+        schedule.last_outcome = occurrence.outcome.clone();
+        schedule.updated_at_ms = now_ms;
+        schedule.version = schedule.version.saturating_add(1);
+        self.save_schedule(&schedule)?;
+        Ok(occurrence)
+    }
+
+    fn schedule_path(&self, id: &str) -> io::Result<PathBuf> {
+        validate_id(id, "schedule")?;
+        Ok(self.root.join("schedules").join(format!("{id}.json")))
+    }
+
+    fn occurrence_path(&self, schedule_id: &str, due_utc_ms: u64) -> io::Result<PathBuf> {
+        validate_id(schedule_id, "schedule")?;
+        Ok(self
+            .root
+            .join("occurrences")
+            .join(format!("{schedule_id}-{due_utc_ms}.json")))
+    }
+}
+
+pub fn preview_due_times(schedule: &ScheduleRecord, count: usize) -> io::Result<Vec<u64>> {
+    let mut times = Vec::new();
+    let mut due = schedule.next_due_utc_ms;
+    for _ in 0..count {
+        if due == u64::MAX {
+            break;
+        }
+        times.push(due);
+        due = next_due_utc_ms_in_timezone(&schedule.recurrence, due, &schedule.timezone)?;
+    }
+    Ok(times)
+}
+
+pub fn next_due_utc_ms_in_timezone(
+    recurrence: &ScheduleRecurrence,
+    due_utc_ms: u64,
+    timezone: &str,
+) -> io::Result<u64> {
+    if matches!(recurrence, ScheduleRecurrence::Once) {
+        return Ok(u64::MAX);
+    }
+    let timezone: Tz = timezone.parse().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unknown schedule timezone {timezone}"),
+        )
+    })?;
+    let due_utc = DateTime::<Utc>::from_timestamp_millis(due_utc_ms as i64).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "schedule due time is outside range",
+        )
+    })?;
+    let local = due_utc.with_timezone(&timezone);
+    let date = match recurrence {
+        ScheduleRecurrence::Daily => local.date_naive() + ChronoDuration::days(1),
+        ScheduleRecurrence::Weekly { weekday } => {
+            if !(1..=7).contains(weekday) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "weekly weekday must be Monday=1 through Sunday=7",
+                ));
+            }
+            let current = local.weekday().number_from_monday() as i64;
+            let wanted = i64::from(*weekday);
+            let days = ((wanted - current).rem_euclid(7)).max(1);
+            local.date_naive() + ChronoDuration::days(days)
+        }
+        ScheduleRecurrence::Once => unreachable!(),
+    };
+    let local_naive = date
+        .and_hms_opt(local.hour(), local.minute(), local.second())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid local due time"))?;
+    let next = match timezone.from_local_datetime(&local_naive) {
+        LocalResult::Single(value) => value,
+        LocalResult::Ambiguous(first, second) => first.min(second),
+        LocalResult::None => {
+            let mut candidate = local_naive;
+            loop {
+                candidate += ChronoDuration::minutes(1);
+                match timezone.from_local_datetime(&candidate) {
+                    LocalResult::Single(value) => break value,
+                    LocalResult::Ambiguous(first, second) => break first.min(second),
+                    LocalResult::None => {}
+                }
+            }
+        }
+    };
+    Ok(next.timestamp_millis().max(0) as u64)
+}
+
+#[derive(Debug, Clone)]
+pub struct ApprovalStore {
+    root: PathBuf,
+}
+
+impl ApprovalStore {
+    pub fn new(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(&root)?;
+        Ok(Self { root })
+    }
+
+    pub fn create(&self, approval: ApprovalRecord) -> io::Result<()> {
+        validate_id(&approval.id, "approval")?;
+        if approval.action_hash.trim().is_empty() || approval.nonce.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "approval hash and nonce are required",
+            ));
+        }
+        let path = self.path(&approval.id)?;
+        if path.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "approval already exists",
+            ));
+        }
+        atomic_create_json(&path, &approval)
+    }
+
+    pub fn load(&self, id: &str) -> io::Result<ApprovalRecord> {
+        read_json(&self.path(id)?)
+    }
+
+    pub fn list(&self) -> io::Result<Vec<ApprovalRecord>> {
+        read_json_directory(&self.root)
+    }
+
+    pub fn decide(
+        &self,
+        id: &str,
+        state: ApprovalState,
+        now_ms: u64,
+    ) -> io::Result<ApprovalRecord> {
+        if !matches!(
+            state,
+            ApprovalState::Approved | ApprovalState::Denied | ApprovalState::Revoked
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid owner decision",
+            ));
+        }
+        let mut approval = self.load(id)?;
+        if matches!(
+            approval.state,
+            ApprovalState::Consumed | ApprovalState::Revoked | ApprovalState::Denied
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "approval is terminal",
+            ));
+        }
+        approval.state = state;
+        approval.updated_at_ms = now_ms;
+        atomic_write_json(&self.path(id)?, &approval)?;
+        Ok(approval)
+    }
+
+    pub fn consume(
+        &self,
+        id: &str,
+        action_hash: &str,
+        scope: &str,
+        nonce: &str,
+        now_ms: u64,
+    ) -> io::Result<ApprovalRecord> {
+        let mut approval = self.load(id)?;
+        if now_ms > approval.expires_at_ms {
+            approval.state = ApprovalState::Expired;
+            approval.updated_at_ms = now_ms;
+            atomic_write_json(&self.path(id)?, &approval)?;
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "approval expired",
+            ));
+        }
+        if approval.state != ApprovalState::Approved
+            || approval.action_hash != action_hash
+            || approval.scope != scope
+            || approval.nonce != nonce
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "approval does not match the action",
+            ));
+        }
+        approval.state = ApprovalState::Consumed;
+        approval.updated_at_ms = now_ms;
+        atomic_write_json(&self.path(id)?, &approval)?;
+        Ok(approval)
+    }
+
+    fn path(&self, id: &str) -> io::Result<PathBuf> {
+        validate_id(id, "approval")?;
+        Ok(self.root.join(format!("{id}.json")))
+    }
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     serde_json::from_reader(BufReader::new(File::open(path)?)).map_err(invalid_data)
 }
@@ -492,6 +984,15 @@ fn read_json_directory<T: serde::de::DeserializeOwned>(directory: &Path) -> io::
         }
     }
     Ok(records)
+}
+
+fn atomic_create_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut writer, value).map_err(invalid_data)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    writer.get_ref().sync_all()
 }
 
 fn atomic_write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
@@ -962,6 +1463,7 @@ fn pi_command(request: &PiRunRequest) -> io::Result<Command> {
     let executable = resolve_executable(&request.executable)?;
     let mut command = Command::new(executable);
     command.args(["--mode", "rpc"]);
+    command.arg("--append-system-prompt").arg(BERNARD_PROFILE);
     if !request.load_project_resources {
         command.args([
             "--no-approve",
@@ -1503,6 +2005,180 @@ mod tests {
             GoalState::Completed
         );
         assert_eq!(reopened.list_tasks("goal_1").unwrap().len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn schedules_deduplicate_ticks_and_skip_stale_occurrences() {
+        let root = temp_directory("schedules");
+        let store = AutomationStore::new(&root).unwrap();
+        store
+            .create_schedule(ScheduleRecord {
+                id: "daily_1".into(),
+                workspace_id: "workspace".into(),
+                prompt: "Summarise tasks".into(),
+                timezone: "Asia/Colombo".into(),
+                recurrence: ScheduleRecurrence::Daily,
+                next_due_utc_ms: 1_000,
+                enabled: true,
+                model: None,
+                last_outcome: None,
+                last_run_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                version: 1,
+            })
+            .unwrap();
+        assert_eq!(store.claim_due(1_000, 10_000).unwrap().len(), 1);
+        assert!(store.claim_due(1_000, 10_000).unwrap().is_empty());
+        let advanced = store.load_schedule("daily_1").unwrap();
+        assert_eq!(advanced.next_due_utc_ms, 1_000 + 24 * 60 * 60 * 1000);
+
+        store
+            .create_schedule(ScheduleRecord {
+                id: "stale_1".into(),
+                workspace_id: "workspace".into(),
+                prompt: "Check status".into(),
+                timezone: "Asia/Colombo".into(),
+                recurrence: ScheduleRecurrence::Once,
+                next_due_utc_ms: 1,
+                enabled: true,
+                model: None,
+                last_outcome: None,
+                last_run_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                version: 1,
+            })
+            .unwrap();
+        let stale = store.claim_due(20_000, 10_000).unwrap();
+        assert_eq!(stale[0].state, OccurrenceState::Missed);
+        assert!(!store.load_schedule("stale_1").unwrap().enabled);
+        assert_eq!(store.list_occurrences(Some("stale_1")).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recurrence_preserves_local_time_and_applies_weekday() {
+        let daily_due = Utc
+            .with_ymd_and_hms(2026, 3, 7, 14, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis() as u64;
+        let next =
+            next_due_utc_ms_in_timezone(&ScheduleRecurrence::Daily, daily_due, "America/New_York")
+                .unwrap();
+        let next_local = DateTime::<Utc>::from_timestamp_millis(next as i64)
+            .unwrap()
+            .with_timezone(&"America/New_York".parse::<Tz>().unwrap());
+        assert_eq!((next_local.hour(), next_local.minute()), (9, 0));
+        assert_eq!(next_local.date_naive().to_string(), "2026-03-08");
+
+        let weekly = next_due_utc_ms_in_timezone(
+            &ScheduleRecurrence::Weekly { weekday: 1 },
+            daily_due,
+            "Asia/Colombo",
+        )
+        .unwrap();
+        let weekly_local = DateTime::<Utc>::from_timestamp_millis(weekly as i64)
+            .unwrap()
+            .with_timezone(&"Asia/Colombo".parse::<Tz>().unwrap());
+        assert_eq!(weekly_local.weekday().number_from_monday(), 1);
+    }
+
+    #[test]
+    fn manual_run_does_not_advance_schedule_and_expired_claim_reclaims() {
+        let root = temp_directory("run-now");
+        let store = AutomationStore::new(&root).unwrap();
+        store
+            .create_schedule(ScheduleRecord {
+                id: "daily_1".into(),
+                workspace_id: "workspace".into(),
+                prompt: "Summarise tasks".into(),
+                timezone: "Asia/Colombo".into(),
+                recurrence: ScheduleRecurrence::Daily,
+                next_due_utc_ms: 100_000,
+                enabled: true,
+                model: None,
+                last_outcome: None,
+                last_run_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                version: 1,
+            })
+            .unwrap();
+        let manual = store.create_run_now("daily_1", 10).unwrap();
+        assert!(manual.manual);
+        assert_eq!(
+            store.load_schedule("daily_1").unwrap().next_due_utc_ms,
+            100_000
+        );
+        let reclaimed = store.reclaim_expired(70_000, 60_000).unwrap();
+        assert_eq!(reclaimed.len(), 1);
+        assert_eq!(reclaimed[0].attempt, 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn competing_claims_yield_one_occurrence_without_error() {
+        let root = temp_directory("competing-tick");
+        let store = AutomationStore::new(&root).unwrap();
+        store
+            .create_schedule(ScheduleRecord {
+                id: "once_1".into(),
+                workspace_id: "workspace".into(),
+                prompt: "Check status".into(),
+                timezone: "Asia/Colombo".into(),
+                recurrence: ScheduleRecurrence::Once,
+                next_due_utc_ms: 1_000,
+                enabled: true,
+                model: None,
+                last_outcome: None,
+                last_run_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                version: 1,
+            })
+            .unwrap();
+        let first = store.clone();
+        let second = store.clone();
+        let a = thread::spawn(move || first.claim_due(1_000, 10_000).unwrap().len());
+        let b = thread::spawn(move || second.claim_due(1_000, 10_000).unwrap().len());
+        assert_eq!(a.join().unwrap() + b.join().unwrap(), 1);
+        assert_eq!(store.list_occurrences(Some("once_1")).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revoked_or_mismatched_approvals_cannot_be_consumed() {
+        let root = temp_directory("approvals");
+        let store = ApprovalStore::new(&root).unwrap();
+        store
+            .create(ApprovalRecord {
+                id: "approval_1".into(),
+                action: "push branch".into(),
+                action_hash: "hash-a".into(),
+                scope: "repo-a".into(),
+                actor: "owner".into(),
+                nonce: "nonce-a".into(),
+                state: ApprovalState::Pending,
+                created_at_ms: 1,
+                expires_at_ms: 100,
+                updated_at_ms: 1,
+            })
+            .unwrap();
+        store
+            .decide("approval_1", ApprovalState::Approved, 2)
+            .unwrap();
+        assert!(store
+            .consume("approval_1", "wrong", "repo-a", "nonce-a", 3)
+            .is_err());
+        store
+            .decide("approval_1", ApprovalState::Revoked, 4)
+            .unwrap();
+        assert!(store
+            .consume("approval_1", "hash-a", "repo-a", "nonce-a", 5)
+            .is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

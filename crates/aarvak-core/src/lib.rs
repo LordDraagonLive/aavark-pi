@@ -233,6 +233,103 @@ fn initial_version() -> u64 {
     1
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ScheduleRecurrence {
+    Once,
+    Daily,
+    Weekly { weekday: u8 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScheduleRecord {
+    pub id: String,
+    pub workspace_id: String,
+    pub prompt: String,
+    pub timezone: String,
+    pub recurrence: ScheduleRecurrence,
+    pub next_due_utc_ms: u64,
+    pub enabled: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub last_outcome: Option<String>,
+    #[serde(default)]
+    pub last_run_id: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    #[serde(default = "initial_version")]
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum OccurrenceState {
+    Claimed,
+    Dispatched,
+    Completed,
+    Failed,
+    Cancelled,
+    Uncertain,
+    Missed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OccurrenceRecord {
+    pub schedule_id: String,
+    pub due_utc_ms: u64,
+    pub state: OccurrenceState,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    pub claimed_at_ms: u64,
+    #[serde(default)]
+    pub lease_expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub claim_token: Option<String>,
+    #[serde(default)]
+    pub manual: bool,
+    #[serde(default)]
+    pub attempt: u32,
+    #[serde(default)]
+    pub outcome: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ApprovalState {
+    Pending,
+    Approved,
+    Denied,
+    Revoked,
+    Consumed,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApprovalRecord {
+    pub id: String,
+    pub action: String,
+    pub action_hash: String,
+    pub scope: String,
+    pub actor: String,
+    pub nonce: String,
+    pub state: ApprovalState,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResearchSource {
+    pub id: String,
+    pub query: String,
+    pub title: String,
+    pub url: String,
+    pub retrieved_at_ms: u64,
+    pub fetch_status: String,
+    #[serde(default)]
+    pub excerpt: Option<String>,
+    #[serde(default)]
+    pub artifact: Option<ArtifactReference>,
+}
+
 impl TaskRecord {
     pub fn new(
         id: impl Into<String>,
@@ -311,5 +408,26 @@ mod tests {
         assert_eq!(goal.state, GoalState::Proposed);
         assert_eq!(task.state, TaskState::Proposed);
         assert_eq!(task.version, 1);
+    }
+
+    #[test]
+    fn schedule_and_approval_contracts_are_versioned() {
+        let schedule = ScheduleRecord {
+            id: "schedule-1".into(),
+            workspace_id: "workspace".into(),
+            prompt: "Summarise tasks".into(),
+            timezone: "Asia/Colombo".into(),
+            recurrence: ScheduleRecurrence::Daily,
+            next_due_utc_ms: 100,
+            enabled: true,
+            model: None,
+            last_outcome: None,
+            last_run_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            version: 1,
+        };
+        assert_eq!(schedule.version, 1);
+        assert_eq!(ApprovalState::Revoked, ApprovalState::Revoked);
     }
 }

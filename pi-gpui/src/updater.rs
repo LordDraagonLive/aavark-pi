@@ -1,4 +1,4 @@
-//! Updates, as in Zed: check GitHub Releases in the background, download and
+//! Signed AARVAK updates, as in Zed: check GitHub Releases in the background, download and
 //! stage the new app, then offer "Restart to update" in the title bar. The
 //! `auto_update` setting can leave the download, or the checks too, to the
 //! user.
@@ -236,6 +236,17 @@ impl AutoUpdater {
 
     /// Downloads the release on offer ([`UpdateStatus::Available`]).
     pub fn download_available(&mut self, cx: &mut Context<Self>) {
+        if !automatic_install_enabled() {
+            cx.open_url(&releases_url());
+            self.report(
+                UpdateStatus::Failed(
+                    "Automatic installation is disabled until AARVAK-owned release signing is configured. Download updates manually from the authorised Releases page."
+                        .into(),
+                ),
+                cx,
+            );
+            return;
+        }
         let (Some(signed), Some(bundle)) = (self.available.clone(), self.bundle.clone()) else {
             return;
         };
@@ -522,6 +533,13 @@ fn releases_url() -> String {
     test_releases_url().unwrap_or_else(|| format!("https://github.com/{REPOSITORY}/releases"))
 }
 
+/// V0.1.0 has no AARVAK-owned release signing key. Keep the verified updater
+/// code available for a later signed release, but never stage/install an
+/// unsigned or upstream-signed binary. Manual release downloads remain usable.
+fn automatic_install_enabled() -> bool {
+    false
+}
+
 /// Testing aid: a debug build takes the releases from `PI_GPUI_UPDATE_URL`,
 /// a server that answers like github.com, and then updates a bundle with any
 /// identifier.
@@ -728,8 +746,7 @@ fn fetch(url: &str, current: Version) -> Result<Vec<u8>, String> {
 /// The release asset of `version` for this system, named as the release
 /// workflow names it.
 fn asset_name(os: &str, version: Version, arch: &str) -> String {
-    let name = if os == "macos" { "Pi-GPUI" } else { "pi-gpui" };
-    format!("{name}-{version}{}", asset_suffix_for(os, arch))
+    format!("aarvak-{version}{}", asset_suffix_for(os, arch))
 }
 
 /// The end of this platform's release asset name.
@@ -737,8 +754,8 @@ fn asset_suffix(arch: &str) -> String {
     asset_suffix_for(std::env::consts::OS, arch)
 }
 
-/// `Pi-GPUI-1.2.3-aarch64.zip` on macOS, `pi-gpui-1.2.3-linux-x86_64.tar.gz`
-/// on Linux, `pi-gpui-1.2.3-x86_64-windows.zip` on Windows. Released apps
+/// `aarvak-1.2.3-aarch64.zip` on macOS, `aarvak-1.2.3-linux-x86_64.tar.gz`
+/// on Linux, `aarvak-1.2.3-x86_64-windows.zip` on Windows. Released apps
 /// keep looking for their suffix, so no system's name may end in another's:
 /// that is why "windows" comes after the architecture.
 fn asset_suffix_for(os: &str, arch: &str) -> String {
@@ -865,7 +882,7 @@ fn stage(signed: &SignedRelease, bundle: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Linux: the tarball holds `pi-gpui.app/` (`bin/`, `share/`). The new
+/// Linux: the tarball holds `aarvak.app/` (`bin/`, `share/`). The new
 /// binary must report the expected version before it is staged.
 fn stage_linux(
     release: &Release,
@@ -880,8 +897,8 @@ fn stage_linux(
         .arg(archive)
         .arg("-C")
         .arg(unpacked))?;
-    let app = unpacked.join("pi-gpui.app");
-    let binary = app.join("bin/pi-gpui");
+    let app = unpacked.join("aarvak.app");
+    let binary = app.join("bin/aarvak");
     let output = Command::new(&binary)
         .arg("--version")
         .output()
@@ -909,7 +926,7 @@ fn stage_linux(
     Ok(())
 }
 
-/// Windows: the zip holds `pi-gpui.app/` (`bin/`, `share/`); `tar` (bsdtar)
+/// Windows: the zip holds `aarvak.app/` (`bin/`, `share/`); `tar` (bsdtar)
 /// unpacks zip files too. The new binary must report the expected version
 /// before it is staged.
 fn stage_windows(
@@ -1042,8 +1059,8 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// `…/Pi GPUI.app` when running from a bundle; on Linux and Windows the
-/// install folder from the release archive (`…/pi-gpui.app/bin/pi-gpui`). A
+/// `…/AARVAK.app` when running from a bundle; on Linux and Windows the
+/// install folder from the release archive (`…/aarvak.app/bin/aarvak`). A
 /// binary a distro package put in `/usr/bin` is not one: its package manager
 /// updates it.
 fn running_bundle() -> Option<PathBuf> {
@@ -1065,7 +1082,7 @@ fn bundle_of(executable: &Path) -> Option<PathBuf> {
     if contents.file_name()? != "Contents" || bundle.extension()? != "app" {
         return None;
     }
-    // A local build is another app ("Pi GPUI Dev", see script/bundle.sh): a
+    // A local build is another app ("AARVAK Dev", see script/bundle.sh): a
     // release put in its place would be the release under the wrong name.
     let identifier = plist_value(&contents.join("Info.plist"), "CFBundleIdentifier").ok()?;
     (identifier == BUNDLE_ID || test_releases_url().is_some()).then(|| bundle.to_path_buf())
@@ -1331,7 +1348,7 @@ mod tests {
 
     #[test]
     fn latest_tag_comes_only_from_a_release_redirect() {
-        let release = "302 https://github.com/bytesbay/pi-gpui/releases/tag/v0.2.30";
+        let release = "302 https://github.com/LordDraagonLive/aavark-pi/releases/tag/v0.2.30";
         assert_eq!(parse_latest_tag(release), Ok(Some("v0.2.30".into())));
         assert_eq!(
             parse_latest_tag(&release.replacen("302", "301", 1)),
@@ -1346,9 +1363,9 @@ mod tests {
         );
         for answer in [
             "302 https://github.com/other/repo/releases/tag/v0.2.30",
-            "302 https://github.com/bytesbay/pi-gpui/releases",
-            "302 https://github.com/bytesbay/pi-gpui/releases/tag/",
-            "302 https://github.com/bytesbay/pi-gpui/releases/tag/a/b",
+            "302 https://github.com/LordDraagonLive/aavark-pi/releases",
+            "302 https://github.com/LordDraagonLive/aavark-pi/releases/tag/",
+            "302 https://github.com/LordDraagonLive/aavark-pi/releases/tag/a/b",
             "200 ",
             "500",
         ] {
@@ -1362,19 +1379,19 @@ mod tests {
         let version = version("0.2.28");
         assert_eq!(
             asset_name("macos", version, "aarch64"),
-            "Pi-GPUI-0.2.28-aarch64.zip"
+            "aarvak-0.2.28-aarch64.zip"
         );
         assert_eq!(
             asset_name("macos", version, "x86_64"),
-            "Pi-GPUI-0.2.28-x86_64.zip"
+            "aarvak-0.2.28-x86_64.zip"
         );
         assert_eq!(
             asset_name("linux", version, "x86_64"),
-            "pi-gpui-0.2.28-linux-x86_64.tar.gz"
+            "aarvak-0.2.28-linux-x86_64.tar.gz"
         );
         assert_eq!(
             asset_name("windows", version, "x86_64"),
-            "pi-gpui-0.2.28-x86_64-windows.zip"
+            "aarvak-0.2.28-x86_64-windows.zip"
         );
     }
 

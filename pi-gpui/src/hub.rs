@@ -18,6 +18,10 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use aarvak_core::{
+    GoalRecord, OccurrenceRecord, RunRecord, ScheduleRecord, ScheduleRecurrence, TaskRecord,
+};
+
 use crate::chat::{ChatEvent, ChatStatus, ChatView, DetailsExpanded, TreePreviewHeight};
 use crate::diff::DiffPanel;
 use crate::dock::{DockSide, Docks, PanelKind};
@@ -608,6 +612,14 @@ pub struct HubView {
     saves: u64,
     newest_save: Arc<Mutex<u64>>,
     animation: AnimationTicker,
+    aarvak_runs: Vec<RunRecord>,
+    aarvak_goals: Vec<GoalRecord>,
+    aarvak_tasks: Vec<TaskRecord>,
+    aarvak_schedules: Vec<ScheduleRecord>,
+    aarvak_occurrences: Vec<OccurrenceRecord>,
+    aarvak_state_error: Option<String>,
+    aarvak_schedule_prompt: Entity<TextInput>,
+    aarvak_research_query: Entity<TextInput>,
 }
 
 impl HubView {
@@ -749,6 +761,10 @@ impl HubView {
         let file_pane_width = state_path.as_deref().and_then(load_file_pane_width);
         let diff_panel = cx.new(|_| DiffPanel::new());
         let files_panel = cx.new(FilesPanel::new);
+        let aarvak_schedule_prompt =
+            cx.new(|cx| TextInput::new("Read-only task summary prompt", cx));
+        let aarvak_research_query =
+            cx.new(|cx| TextInput::new("Public documentation research query", cx));
         cx.subscribe(
             &files_panel,
             |this: &mut Self, _, event: &FilesEvent, cx| match event {
@@ -839,6 +855,14 @@ impl HubView {
             saves: 0,
             newest_save: Arc::default(),
             animation: AnimationTicker::default(),
+            aarvak_runs: Vec::new(),
+            aarvak_goals: Vec::new(),
+            aarvak_tasks: Vec::new(),
+            aarvak_schedules: Vec::new(),
+            aarvak_occurrences: Vec::new(),
+            aarvak_state_error: None,
+            aarvak_schedule_prompt,
+            aarvak_research_query,
         };
 
         // The state file is tiny; reading it before the first frame avoids an
@@ -884,6 +908,7 @@ impl HubView {
             this.load_sessions(&path, cx);
         }
         this.check_installation(cx);
+        this.refresh_aarvak_state(cx);
         let updated_from =
             AutoUpdater::global(cx).update(cx, |updater, _| updater.take_updated_from());
         if let Some(previous) = updated_from {
@@ -2644,6 +2669,9 @@ impl HubView {
             PanelKind::Diff => AnyView::from(self.diff_panel.clone())
                 .cached(StyleRefinement::default().size_full())
                 .into_any_element(),
+            PanelKind::Work => self.render_work_panel(cx),
+            PanelKind::Automations => self.render_automations_panel(cx),
+            PanelKind::Research => self.render_research_panel(cx),
         };
         let body = v_flex()
             .size_full()
@@ -3207,24 +3235,39 @@ impl HubView {
                     .weight(FontWeight::MEDIUM)
                     .into_any_element()
             };
-        let actions = (active == Some(PanelKind::Sessions)).then(|| {
-            h_flex()
-                .gap(px(2.))
-                .child(
-                    IconButton::new("search-sessions", IconName::Search)
-                        .tooltip(Tooltip::with_keys(t!("hub-search-sessions"), "⌘⇧F"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_session_search(&SearchSessions, window, cx)
-                        })),
-                )
-                .child(
-                    IconButton::new("add-workspace", IconName::Plus)
-                        .tooltip(Tooltip::with_keys(t!("hub-add-project"), "⌘O"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prompt_add_workspace(&AddWorkspace, window, cx)
-                        })),
-                )
-        });
+        let actions = if active == Some(PanelKind::Sessions) {
+            Some(
+                h_flex()
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new("search-sessions", IconName::Search)
+                            .tooltip(Tooltip::with_keys(t!("hub-search-sessions"), "⌘⇧F"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_session_search(&SearchSessions, window, cx)
+                            })),
+                    )
+                    .child(
+                        IconButton::new("add-workspace", IconName::Plus)
+                            .tooltip(Tooltip::with_keys(t!("hub-add-project"), "⌘O"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_add_workspace(&AddWorkspace, window, cx)
+                            })),
+                    ),
+            )
+        } else if matches!(
+            active,
+            Some(PanelKind::Work | PanelKind::Automations | PanelKind::Research)
+        ) {
+            Some(
+                h_flex().child(
+                    IconButton::new("refresh-aarvak-state", IconName::Refresh)
+                        .tooltip(Tooltip::text("Refresh AARVAK state"))
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_aarvak_state(cx))),
+                ),
+            )
+        } else {
+            None
+        };
         h_flex()
             .id(match side {
                 DockSide::Left => "left-dock-header",
@@ -3356,7 +3399,7 @@ impl HubView {
         let about = item("app-menu-about", t!("hub-about"), None).on_click(cx.listener(
             |this, _, _, cx| {
                 this.app_menu = None;
-                cx.open_url("https://github.com/bytesbay/pi-gpui");
+                cx.open_url("https://github.com/LordDraagonLive/aavark-pi");
                 cx.notify();
             },
         ));
@@ -3448,6 +3491,9 @@ impl HubView {
         match kind {
             PanelKind::Files => self.refresh_files(cx),
             PanelKind::Diff => self.refresh_diff(cx),
+            PanelKind::Work | PanelKind::Automations | PanelKind::Research => {
+                self.refresh_aarvak_state(cx)
+            }
             PanelKind::Sessions => {}
         }
         cx.notify();
@@ -3486,7 +3532,546 @@ impl HubView {
     fn refresh_visible_panels(&mut self, cx: &mut Context<Self>) {
         self.refresh_files(cx);
         self.refresh_diff(cx);
+        if self.docks.is_visible(PanelKind::Work)
+            || self.docks.is_visible(PanelKind::Automations)
+            || self.docks.is_visible(PanelKind::Research)
+        {
+            self.refresh_aarvak_state(cx);
+        }
         self.refresh_visible_file_changes(cx);
+    }
+
+    fn refresh_aarvak_state(&mut self, cx: &mut Context<Self>) {
+        let load = cx.background_spawn(async move {
+            let runs = crate::worker::list_app_runs()
+                .map_err(|error| format!("Runs could not be loaded: {error}"))?;
+            let goals = crate::worker::list_app_goals()
+                .map_err(|error| format!("Goals could not be loaded: {error}"))?;
+            let mut tasks = Vec::new();
+            for goal in &goals {
+                tasks.extend(crate::worker::list_app_tasks(&goal.id).map_err(|error| {
+                    format!("Tasks for goal {} could not be loaded: {error}", goal.id)
+                })?);
+            }
+            let schedules = crate::worker::list_app_schedules()
+                .map_err(|error| format!("Schedules could not be loaded: {error}"))?;
+            let occurrences = crate::worker::list_app_occurrences(None)
+                .map_err(|error| format!("Schedule history could not be loaded: {error}"))?;
+            Ok::<_, String>((runs, goals, tasks, schedules, occurrences))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = load.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok((runs, goals, tasks, schedules, occurrences)) => {
+                        this.aarvak_runs = runs;
+                        this.aarvak_goals = goals;
+                        this.aarvak_tasks = tasks;
+                        this.aarvak_schedules = schedules;
+                        this.aarvak_occurrences = occurrences;
+                        this.aarvak_state_error = None;
+                    }
+                    Err(error) => this.aarvak_state_error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_work_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let rows = self.aarvak_runs.iter().rev().take(20).map(|run| {
+            let id = run.id.clone();
+            let active = !run.state.is_terminal();
+            v_flex()
+                .px(px(10.))
+                .py(px(8.))
+                .gap(px(3.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Label::new(run.id.clone())
+                                .size(LabelSize::Small)
+                                .weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            Label::new(format!("{:?}", run.state))
+                                .size(LabelSize::Small)
+                                .color(if active { Color::Accent } else { Color::Muted }),
+                        ),
+                )
+                .child(
+                    Label::new(format!(
+                        "workspace: {} · model: {} · iterations: {}/20 · reviews: {}/2",
+                        run.workspace_id,
+                        run.model.as_deref().unwrap_or("pinned by Pi"),
+                        run.iteration,
+                        run.review_cycles
+                    ))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+                .when(active, |this| {
+                    this.child(
+                        Button::new(
+                            ElementId::Name(format!("cancel-run-{id}").into()),
+                            "Cancel run",
+                        )
+                        .icon(IconName::Stop)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match crate::worker::cancel_detached_run(&id) {
+                                Ok(_) => this.refresh_aarvak_state(cx),
+                                Err(error) => {
+                                    this.notice = Some((error.to_string(), Color::Warning));
+                                    cx.notify();
+                                }
+                            }
+                        })),
+                    )
+                })
+        });
+        let goals = self.aarvak_goals.iter().map(|goal| {
+            let task_count = self
+                .aarvak_tasks
+                .iter()
+                .filter(|task| task.goal_id == goal.id)
+                .count();
+            v_flex()
+                .px(px(10.))
+                .py(px(8.))
+                .gap(px(3.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .child(
+                    Label::new(goal.objective.clone())
+                        .size(LabelSize::Small)
+                        .weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    Label::new(format!(
+                        "{} · {} tasks · {} evidence items",
+                        format!("{:?}", goal.state),
+                        task_count,
+                        goal.evidence.len()
+                    ))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(
+                v_flex()
+                    .size_full()
+                    .child(Label::new("Runs").weight(FontWeight::SEMIBOLD))
+                    .children(rows)
+                    .child(div().h(ui_px(14., cx)))
+                    .child(Label::new("Goals & tasks").weight(FontWeight::SEMIBOLD))
+                    .children(goals)
+                    .when(
+                        self.aarvak_runs.is_empty() && self.aarvak_goals.is_empty(),
+                        |this| {
+                            this.child(
+                                Label::new(
+                                    "No durable runs or goals yet. Use Bernard or the worker companion to create them.",
+                                )
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                            )
+                        },
+                    )
+                    .when_some(self.aarvak_state_error.clone(), |this, error| {
+                        this.child(
+                            Label::new(error)
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_automations_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let rows = self.aarvak_schedules.iter().map(|schedule| {
+            let id = schedule.id.clone();
+            let enabled = schedule.enabled;
+            v_flex()
+                .px(px(10.))
+                .py(px(8.))
+                .gap(px(5.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Label::new(schedule.id.clone())
+                                .size(LabelSize::Small)
+                                .weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            Label::new(if enabled { "enabled" } else { "disabled" })
+                                .size(LabelSize::Small)
+                                .color(if enabled { Color::Accent } else { Color::Muted }),
+                        ),
+                )
+                .child(Label::new(schedule.prompt.clone()).size(LabelSize::Small))
+                .child(
+                    Label::new(format!(
+                        "{:?} · {} · next {}",
+                        schedule.recurrence,
+                        schedule.timezone,
+                        crate::worker::format_schedule_time(
+                            schedule.next_due_utc_ms,
+                            &schedule.timezone
+                        )
+                    ))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+                .child(
+                    Label::new(
+                        crate::worker::preview_app_schedule(&schedule.id, 3)
+                            .map(|times| {
+                                format!(
+                                    "preview: {}",
+                                    times
+                                        .iter()
+                                        .map(|time| crate::worker::format_schedule_time(
+                                            *time,
+                                            &schedule.timezone,
+                                        ))
+                                        .collect::<Vec<_>>()
+                                        .join(" · ")
+                                )
+                            })
+                            .unwrap_or_else(|error| format!("preview unavailable: {error}")),
+                    )
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Button::new(
+                                ElementId::Name(format!("toggle-schedule-{id}").into()),
+                                if enabled { "Disable" } else { "Enable" },
+                            )
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, _, cx| match crate::worker::set_app_schedule_enabled(
+                                    &id, !enabled,
+                                ) {
+                                    Ok(_) => this.refresh_aarvak_state(cx),
+                                    Err(error) => {
+                                        this.notice = Some((error.to_string(), Color::Warning));
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                        )
+                        .child(
+                            Button::new(
+                                ElementId::Name(format!("run-now-schedule-{id}").into()),
+                                "Run now",
+                            )
+                            .icon(IconName::Refresh)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let executable = match this.installation(cx) {
+                                        InstallationState::Ready(installation) => {
+                                            installation.executable.clone()
+                                        }
+                                        InstallationState::Checking => {
+                                            this.notice = Some((
+                                                "Pi is still being checked.".into(),
+                                                Color::Warning,
+                                            ));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        InstallationState::Failed(error) => {
+                                            this.notice = Some((error.to_string(), Color::Warning));
+                                            cx.notify();
+                                            return;
+                                        }
+                                    };
+                                    match crate::worker::run_app_schedule_now(&id, &executable) {
+                                        Ok(_) => this.refresh_aarvak_state(cx),
+                                        Err(error) => {
+                                            this.notice = Some((error.to_string(), Color::Warning));
+                                            cx.notify();
+                                        }
+                                    }
+                                },
+                            )),
+                        ),
+                )
+        });
+        let history = self
+            .aarvak_occurrences
+            .iter()
+            .rev()
+            .take(20)
+            .map(|occurrence| {
+                v_flex()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .gap(px(2.))
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        Label::new(format!(
+                            "{} · {:?}",
+                            occurrence.schedule_id, occurrence.state
+                        ))
+                        .size(LabelSize::Small)
+                        .weight(FontWeight::MEDIUM),
+                    )
+                    .child(
+                        Label::new(format!(
+                            "due {} · run {} · {}",
+                            self.aarvak_schedules
+                                .iter()
+                                .find(|schedule| schedule.id == occurrence.schedule_id)
+                                .map(|schedule| crate::worker::format_schedule_time(
+                                    occurrence.due_utc_ms,
+                                    &schedule.timezone,
+                                ))
+                                .unwrap_or_else(|| crate::worker::format_schedule_time(
+                                    occurrence.due_utc_ms,
+                                    "UTC",
+                                )),
+                            occurrence.run_id.as_deref().unwrap_or("none"),
+                            occurrence.outcome.as_deref().unwrap_or("no outcome yet")
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                    )
+            });
+        v_flex()
+            .size_full()
+            .gap(px(8.))
+            .p(px(10.))
+            .child(Label::new("Create a one-time read-only automation").weight(FontWeight::SEMIBOLD))
+            .child(AnyView::from(self.aarvak_schedule_prompt.clone()))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("create-once-schedule", "Create for one minute from now")
+                            .icon(IconName::Plus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let prompt = this.aarvak_schedule_prompt.read(cx).text();
+                                if prompt.trim().is_empty() {
+                                    this.notice = Some((
+                                        "Enter an automation prompt first.".into(),
+                                        Color::Warning,
+                                    ));
+                                    cx.notify();
+                                    return;
+                                }
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_millis()
+                                    .min(u64::MAX as u128) as u64;
+                                let schedule = ScheduleRecord {
+                                    id: format!("schedule-{now}"),
+                                    workspace_id: this
+                                        .viewed_project(cx)
+                                        .map(|path| path.display().to_string())
+                                        .unwrap_or_else(|| "default".into()),
+                                    prompt: prompt.to_string(),
+                                    timezone: "Asia/Colombo".into(),
+                                    recurrence: ScheduleRecurrence::Once,
+                                    next_due_utc_ms: now.saturating_add(60_000),
+                                    enabled: true,
+                                    model: None,
+                                    last_outcome: None,
+                                    last_run_id: None,
+                                    created_at_ms: now,
+                                    updated_at_ms: now,
+                                    version: 1,
+                                };
+                                match crate::worker::create_app_schedule(schedule) {
+                                    Ok(()) => {
+                                        this.aarvak_schedule_prompt.update(cx, |input, cx| {
+                                            input.set_text(String::new(), cx)
+                                        });
+                                        this.refresh_aarvak_state(cx);
+                                    }
+                                    Err(error) => {
+                                        this.notice = Some((error.to_string(), Color::Warning));
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("tick-schedules", "Run scheduler now")
+                            .icon(IconName::Refresh)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let executable = match this.installation(cx) {
+                                    InstallationState::Ready(installation) => {
+                                        installation.executable.clone()
+                                    }
+                                    InstallationState::Checking => {
+                                        this.notice = Some((
+                                            "Pi is still being checked.".into(),
+                                            Color::Warning,
+                                        ));
+                                        cx.notify();
+                                        return;
+                                    }
+                                    InstallationState::Failed(error) => {
+                                        this.notice = Some((error.to_string(), Color::Warning));
+                                        cx.notify();
+                                        return;
+                                    }
+                                };
+                                match crate::worker::dispatch_due_app_schedules(&executable) {
+                                    Ok(occurrences) => {
+                                        let dispatched = occurrences
+                                            .iter()
+                                            .filter(|occurrence| {
+                                                occurrence.state
+                                                    == aarvak_core::OccurrenceState::Dispatched
+                                            })
+                                            .count();
+                                        this.notice = Some((
+                                            format!(
+                                                "Scheduler processed {} occurrence(s), dispatching {dispatched} through the AARVAK worker.",
+                                                occurrences.len()
+                                            ),
+                                            Color::Default,
+                                        ));
+                                        this.refresh_aarvak_state(cx);
+                                    }
+                                    Err(error) => {
+                                        this.notice = Some((error.to_string(), Color::Warning));
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    ),
+            )
+            .when_some(self.aarvak_state_error.clone(), |this, error| {
+                this.child(
+                    Label::new(error)
+                        .size(LabelSize::Small)
+                        .color(Color::Error),
+                )
+            })
+            .children(rows)
+            .child(Label::new("Occurrence history").weight(FontWeight::SEMIBOLD))
+            .children(history)
+            .when(self.aarvak_occurrences.is_empty(), |this| {
+                this.child(
+                    Label::new("No schedule occurrences have been claimed yet.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            })
+            .when(self.aarvak_schedules.is_empty(), |this| {
+                this.child(
+                    Label::new(
+                        "No schedules yet. Schedules use Asia/Colombo by default and skip stale occurrences.",
+                    )
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_research_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        v_flex()
+            .size_full()
+            .p(px(12.))
+            .gap(px(10.))
+            .child(Label::new("Research").weight(FontWeight::SEMIBOLD))
+            .child(
+                Label::new(
+                    "Research runs inside the active Bernard session. Results, inspected source URLs and tool receipts remain visible in the transcript.",
+                )
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            )
+            .child(AnyView::from(self.aarvak_research_query.clone()))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("run-research-query", "Research in Bernard")
+                            .icon(IconName::Search)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let query = this.aarvak_research_query.read(cx).text().to_string();
+                                if query.trim().is_empty() {
+                                    this.notice = Some((
+                                        "Enter a public research query first.".into(),
+                                        Color::Warning,
+                                    ));
+                                    cx.notify();
+                                    return;
+                                }
+                                let Some(chat) = this.active_chat.clone() else {
+                                    this.notice = Some((
+                                        "Open a Bernard session before starting research.".into(),
+                                        Color::Warning,
+                                    ));
+                                    cx.notify();
+                                    return;
+                                };
+                                let instruction = format!(
+                                    "Research this public-information question: {query}\n\nUse only currently approved Pi search/fetch, built-in MCP, or browser tools. Do not send private repository content. Distinguish snippets from fetched sources. Inspect at least one permitted source where possible and cite each conclusion with source title, URL, and retrieval time. Report blocked network/offline state honestly. Do not submit forms or perform remote writes."
+                                );
+                                chat.update(cx, |chat, cx| {
+                                    chat.apply_plugin_edit(
+                                        &PluginEvent::ComposerSetText(instruction),
+                                        cx,
+                                    )
+                                });
+                                this.activate(chat, cx);
+                                this.notice = Some((
+                                    "Research request prepared in the active Bernard session. Review it, then send.".into(),
+                                    Color::Default,
+                                ));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("open-authorised-releases", "Open AARVAK repository")
+                            .icon(IconName::Fork)
+                            .on_click(|_, _, cx| {
+                                cx.open_url("https://github.com/LordDraagonLive/aavark-pi")
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_background)
+                    .p(px(10.))
+                    .child(
+                        Label::new(
+                            "No search provider is silently selected by this panel. Configure and approve a Pi skill or built-in MCP server first; offline sessions must report research as unavailable.",
+                        )
+                        .size(LabelSize::Small),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Reloads the change marks of the file tab on screen.
@@ -6483,7 +7068,7 @@ impl HubView {
                 (breadcrumb, Some(status))
             }
             None => (
-                Label::new("Pi GPUI")
+                Label::new("AARVAK")
                     .size(LabelSize::Small)
                     .color(Color::Placeholder)
                     .into_any_element(),

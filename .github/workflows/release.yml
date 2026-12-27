@@ -2,34 +2,139 @@ name: AARVAK release
 
 on:
   push:
-    branches: [master]
+    tags: ['v*.*.*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing owner-approved vX.Y.Z tag on master
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
+  validate:
+    name: Validate owner-approved release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate tag, master ancestry and versions
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ]; then tag="${INPUT_TAG}"; fi
+          case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "Expected vX.Y.Z tag" >&2; exit 1;; esac
+          git fetch origin master --tags
+          git rev-parse "$tag^{commit}" >/dev/null
+          commit=$(git rev-parse "$tag^{commit}")
+          master=$(git rev-parse origin/master)
+          test "$commit" = "$master"
+          version=${tag#v}
+          desktop=$(awk -F '"' '/^version = / {print $2; exit}' pi-gpui/Cargo.toml)
+          workspace=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          test "$version" = "$desktop"
+          test "$version" = "$workspace"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Package ${{ matrix.platform }}
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+          - platform: linux-x64
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.86.0
-      - name: Build AARVAK
+          toolchain: 1.90.0
+      - name: Check formatting
+        shell: bash
+        run: |
+          cargo fmt --check --all
+          cargo fmt --manifest-path pi-gpui/Cargo.toml --check --all
+      - name: Test core and worker
+        run: cargo test --workspace --locked
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: bash pi-gpui/script/linux-deps.sh
+      - name: Test desktop
+        run: cargo test --manifest-path pi-gpui/Cargo.toml --workspace --locked
+      - name: Bundle Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -File pi-gpui/script/bundle-windows.ps1
+      - name: Bundle Linux
+        if: runner.os == 'Linux'
+        run: bash pi-gpui/script/bundle-linux.sh
       - name: Create checksum
-        shell: pwsh
+        shell: bash
         run: |
-          $asset = Get-ChildItem pi-gpui/target/release/aarvak-*-windows.zip | Select-Object -First 1
-          (Get-FileHash $asset.FullName -Algorithm SHA256).Hash + "  " + $asset.Name | Set-Content "$($asset.FullName).sha256"
-      - name: Create release
+          set -euo pipefail
+          cd pi-gpui/target/release
+          if [ "${RUNNER_OS}" = Windows ]; then
+            asset=$(ls aarvak-*-windows.zip)
+          else
+            asset=$(ls aarvak-*-linux-*.tar.gz)
+          fi
+          sha256sum "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            pi-gpui/target/release/aarvak-*-windows.zip
+            pi-gpui/target/release/aarvak-*-linux-*.tar.gz
+            pi-gpui/target/release/*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish approved GitHub release
+    needs: [validate, package]
+    runs-on: ubuntu-latest
+    environment: production-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Create integrity manifest
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: pwsh
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          $tag = "v0.1.0-${{ github.run_number }}"
-          git tag $tag $env:GITHUB_SHA
-          git push origin $tag
-          gh release create $tag pi-gpui/target/release/aarvak-*-windows.zip pi-gpui/target/release/*.sha256 --title "AARVAK $tag" --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to overwrite it." >&2
+            exit 1
+          fi
+          gh release create "$TAG" dist/* \
+            --verify-tag \
+            --title "AARVAK $TAG" \
+            --generate-notes
