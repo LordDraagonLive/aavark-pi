@@ -17,7 +17,7 @@ aarvak-worker = { path = "../crates/aarvak-worker" }
 pi-gpui-host = { path = "crates/host" }
 # runtime_shaders: compile Metal shaders at startup instead of requiring the
 # separately downloaded Metal Toolchain (`xcrun metal`) at build time.
-gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shaders"] }
 futures = "0.3"
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
