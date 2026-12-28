@@ -82,6 +82,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -File pi-gpui/script/bundle-windows.ps1
+      - name: Install license generator
+        run: cargo install cargo-about --locked --features cli
       - name: Bundle Linux
         if: runner.os == 'Linux'
         run: bash pi-gpui/script/bundle-linux.sh

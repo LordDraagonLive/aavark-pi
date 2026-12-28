@@ -87,6 +87,8 @@ jobs:
           toolchain: 1.90.0
       - name: Install Linux desktop dependencies
         run: bash pi-gpui/script/linux-deps.sh
+      - name: Install license generator
+        run: cargo install cargo-about --locked --features cli
       - name: Bundle Linux candidate
         run: bash pi-gpui/script/bundle-linux.sh
       - uses: actions/upload-artifact@v4
