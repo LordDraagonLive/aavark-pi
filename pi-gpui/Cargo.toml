@@ -1,7 +1,7 @@
 [package]
 name = "aarvak"
 # The app's own version; supported pi versions are in src/pi.rs (MIN_PI, TESTED_PI).
-version = "0.3.2"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -10,14 +10,19 @@ publish = false
 members = ["crates/host"]
 
 [dependencies]
+aarvak-core = { path = "../crates/aarvak-core" }
+aarvak-worker = { path = "../crates/aarvak-worker" }
 # The program that keeps pi alive on another machine, and the code it shares
 # with the app (session files, search).
 pi-gpui-host = { path = "crates/host" }
 # runtime_shaders: compile Metal shaders at startup instead of requiring the
 # separately downloaded Metal Toolchain (`xcrun metal`) at build time.
-gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+# Keep all display backends, but embed our own manifest in build.rs.
+gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shaders", "font-kit", "wayland", "x11"] }
 futures = "0.3"
 serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
 unicode-segmentation = "1"
 # Both already come with gpui; used to drag the window by our own title bar.
 raw-window-handle = "0.6"
@@ -38,7 +43,7 @@ unic-langid = "0.9"
 sys-locale = "0.3"
 # Already comes with gpui; session search (⌘⇧F).
 regex = "1"
-# Already comes with gpui; local time for message timestamps.
+# Unix PTY and local-time APIs are used directly by the desktop.
 libc = "0.2"
 # Already comes with gpui; decodes plugin view frames without the async asset cache.
 # BMP and TIFF are what Windows and macOS screenshots put on the clipboard.
@@ -65,6 +70,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_Shell",
+    "Win32_UI_Controls",
 ] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
@@ -90,4 +96,6 @@ strip = true
 # GB2312 and EUC-KR text ibus sends over XIM, and zed-xim panics on it. Zed
 # builds against the fixed decoder in its own xim-rs fork; use the same one.
 [patch.crates-io]
+# zed-async-tar requires xattr 0.2; fix its obsolete Linux ENOATTR alias.
+xattr = { path = "vendor/xattr" }
 xim-ctext = { git = "https://github.com/zed-industries/xim-rs", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8" }

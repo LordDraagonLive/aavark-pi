@@ -4,11 +4,15 @@
 //! (the macOS bundle and the Linux desktop entry carry their own icons).
 fn main() {
     println!("cargo:rerun-if-changed=resources/windows/pi-gpui.ico");
+    println!("cargo:rerun-if-changed=resources/windows/aarvak.manifest");
     #[cfg(target_os = "windows")]
     {
         let mut resource = winresource::WindowsResource::new();
         // Resource id 1 by default, which is the one gpui asks for.
         resource.set_icon("resources/windows/pi-gpui.ico");
+        // TaskDialogIndirect requires the version 6 Common Controls activation
+        // context. API bindings alone do not select that DLL at process startup.
+        resource.set_manifest_file("resources/windows/aarvak.manifest");
         resource.set("ProductName", "AARVAK");
         resource.set("FileDescription", "AARVAK desktop assistant");
         if let Err(error) = resource.compile() {

@@ -680,6 +680,9 @@ pub fn spawn_pi(
     }
     let mut command = installation.command();
     command.args(["--mode", "rpc"]);
+    if let Some(profile) = bernard_profile() {
+        command.arg("--append-system-prompt").arg(profile);
+    }
     if let Some(bridge) = bridge_extension() {
         command.arg("--extension").arg(bridge);
     }
@@ -713,6 +716,8 @@ fn spawn_pi_there(
         let mut args = vec![
             "--mode".to_string(),
             "rpc".into(),
+            "--append-system-prompt".into(),
+            BERNARD_PROFILE.to_string(),
             "--extension".into(),
             bridge,
         ];
@@ -732,6 +737,28 @@ fn spawn_pi_there(
 }
 
 const BRIDGE_SOURCE: &str = include_str!("../extensions/pi-gpui-bridge.ts");
+const BERNARD_PROFILE: &str = include_str!("../assets/bernard-profile.md");
+
+/// Writes the versioned Bernard profile into AARVAK's private data directory.
+/// The profile is appended to every interactive Pi session without depending
+/// on project-controlled context files.
+fn bernard_profile() -> Option<&'static Path> {
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let directory = crate::sessions::app_data_directory()?.join("profiles");
+        let path = directory.join("bernard-v1.md");
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(BERNARD_PROFILE) {
+            let written = std::fs::create_dir_all(&directory)
+                .and_then(|()| std::fs::write(&path, BERNARD_PROFILE));
+            if let Err(error) = written {
+                eprintln!("aarvak: could not write Bernard profile: {error}");
+                return None;
+            }
+        }
+        Some(path)
+    })
+    .as_deref()
+}
 
 /// The app's own extension (session tree navigation, see
 /// `extensions/pi-gpui-bridge.ts`). It is embedded in the binary and written

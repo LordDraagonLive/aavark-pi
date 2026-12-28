@@ -11,16 +11,29 @@ pub enum PanelKind {
     Sessions,
     Files,
     Diff,
+    Work,
+    Automations,
+    Research,
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 3] = [PanelKind::Sessions, PanelKind::Files, PanelKind::Diff];
+    pub const ALL: [PanelKind; 6] = [
+        PanelKind::Sessions,
+        PanelKind::Files,
+        PanelKind::Diff,
+        PanelKind::Work,
+        PanelKind::Automations,
+        PanelKind::Research,
+    ];
 
     fn key(self) -> &'static str {
         match self {
             PanelKind::Sessions => "sessions",
             PanelKind::Files => "files",
             PanelKind::Diff => "diff",
+            PanelKind::Work => "work",
+            PanelKind::Automations => "automations",
+            PanelKind::Research => "research",
         }
     }
 
@@ -33,6 +46,9 @@ impl PanelKind {
             PanelKind::Sessions => t!("panel-projects"),
             PanelKind::Files => t!("panel-files"),
             PanelKind::Diff => t!("panel-changes"),
+            PanelKind::Work => "Goals & Runs".into(),
+            PanelKind::Automations => "Automations".into(),
+            PanelKind::Research => "Research".into(),
         }
     }
 
@@ -41,6 +57,9 @@ impl PanelKind {
             PanelKind::Sessions => IconName::Message,
             PanelKind::Files => IconName::Folder,
             PanelKind::Diff => IconName::Diff,
+            PanelKind::Work => IconName::ListTree,
+            PanelKind::Automations => IconName::Refresh,
+            PanelKind::Research => IconName::Search,
         }
     }
 }
@@ -118,7 +137,13 @@ impl Default for Docks {
                 width: 272.,
             },
             right: Dock {
-                panels: vec![PanelKind::Files, PanelKind::Diff],
+                panels: vec![
+                    PanelKind::Files,
+                    PanelKind::Diff,
+                    PanelKind::Work,
+                    PanelKind::Automations,
+                    PanelKind::Research,
+                ],
                 active: Some(PanelKind::Files),
                 open: false,
                 width: 360.,
@@ -240,7 +265,14 @@ mod tests {
         assert_eq!(restored.left.active, None);
         assert_eq!(
             restored.right.panels,
-            vec![PanelKind::Files, PanelKind::Diff, PanelKind::Sessions]
+            vec![
+                PanelKind::Files,
+                PanelKind::Diff,
+                PanelKind::Work,
+                PanelKind::Automations,
+                PanelKind::Research,
+                PanelKind::Sessions,
+            ]
         );
         assert_eq!(restored.right.active, Some(PanelKind::Sessions));
         assert_eq!(restored.right.width, 400.);
@@ -258,7 +290,15 @@ mod tests {
             vec![PanelKind::Files, PanelKind::Sessions]
         );
         assert_eq!(docks.left.active, Some(PanelKind::Files));
-        assert_eq!(docks.right.panels, vec![PanelKind::Diff]);
+        assert_eq!(
+            docks.right.panels,
+            vec![
+                PanelKind::Diff,
+                PanelKind::Work,
+                PanelKind::Automations,
+                PanelKind::Research,
+            ]
+        );
         assert_eq!(docks.right.active, Some(PanelKind::Diff));
     }
 
